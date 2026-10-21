@@ -1,0 +1,220 @@
+# 기존 네트워크의 출력값 읽기
+data "terraform_remote_state" "network" {
+  backend = "local"
+
+  config = {
+    path = "${path.module}/../network/terraform.tfstate"
+  }
+}
+
+# 현재 AWS 접속 역할 조회
+data "aws_caller_identity" "current" {}
+
+data "aws_iam_session_context" "current" {
+  arn = data.aws_caller_identity.current.arn
+}
+
+# EKS가 사용할 IAM 역할
+resource "aws_iam_role" "cluster" {
+  name = "${var.cluster_name}-cluster-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Principal = {
+          Service = "eks.amazonaws.com"
+        }
+        Action = "sts:AssumeRole"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "cluster" {
+  role       = aws_iam_role.cluster.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy"
+}
+
+# EKS 제어 영역
+resource "aws_eks_cluster" "main" {
+  name     = var.cluster_name
+  version  = var.kubernetes_version
+  role_arn = aws_iam_role.cluster.arn
+
+  access_config {
+    authentication_mode                         = "API"
+    bootstrap_cluster_creator_admin_permissions = false
+  }
+
+  vpc_config {
+    subnet_ids = data.terraform_remote_state.network.outputs.private_subnet_ids
+
+    endpoint_private_access = true
+    endpoint_public_access  = true
+    public_access_cidrs     = [var.admin_cidr]
+  }
+
+  depends_on = [
+    aws_iam_role_policy_attachment.cluster,
+  ]
+
+  tags = {
+    Name = var.cluster_name
+  }
+}
+
+# 현재 접속에 사용하는 IAM 역할을 EKS에 등록
+resource "aws_eks_access_entry" "admin" {
+  cluster_name  = aws_eks_cluster.main.name
+  principal_arn = data.aws_iam_session_context.current.issuer_arn
+  type          = "STANDARD"
+}
+
+# 해당 역할에 Kubernetes 클러스터 관리자 권한 부여
+resource "aws_eks_access_policy_association" "admin" {
+  cluster_name  = aws_eks_cluster.main.name
+  principal_arn = aws_eks_access_entry.admin.principal_arn
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+
+  access_scope {
+    type = "cluster"
+  }
+}
+
+# 워커 노드가 사용할 IAM 역할
+resource "aws_iam_role" "node" {
+  name = "${var.cluster_name}-node-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Principal = {
+          Service = "ec2.amazonaws.com"
+        }
+        Action = "sts:AssumeRole"
+      }
+    ]
+  })
+}
+
+# 노드 운영·이미지 다운로드·Pod 네트워크 권한
+resource "aws_iam_role_policy_attachment" "node" {
+  for_each = toset([
+    "AmazonEKSWorkerNodePolicy",
+    "AmazonEC2ContainerRegistryPullOnly",
+    "AmazonEKS_CNI_Policy",
+  ])
+
+  role       = aws_iam_role.node.name
+  policy_arn = "arn:aws:iam::aws:policy/${each.value}"
+}
+
+# 노드의 디스크·메타데이터 설정
+resource "aws_launch_template" "node" {
+  name_prefix = "${var.cluster_name}-node-"
+
+  block_device_mappings {
+    device_name = "/dev/xvda"
+
+    ebs {
+      volume_type           = "gp3"
+      volume_size           = 30
+      encrypted             = true
+      delete_on_termination = true
+    }
+  }
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 2
+  }
+
+  tag_specifications {
+    resource_type = "instance"
+
+    tags = {
+      Name        = "${var.cluster_name}-worker"
+      Project     = "DesyP"
+      Environment = "dev"
+      ManagedBy   = "Terraform"
+    }
+  }
+}
+
+# EKS Managed Node Group
+resource "aws_eks_node_group" "main" {
+  cluster_name    = aws_eks_cluster.main.name
+  node_group_name = "${var.cluster_name}-general"
+  node_role_arn   = aws_iam_role.node.arn
+
+  subnet_ids = data.terraform_remote_state.network.outputs.private_subnet_ids
+
+  version        = aws_eks_cluster.main.version
+  ami_type       = "AL2023_x86_64_STANDARD"
+  capacity_type  = "ON_DEMAND"
+  instance_types = [var.node_instance_type]
+
+  launch_template {
+    id      = aws_launch_template.node.id
+    version = aws_launch_template.node.latest_version
+  }
+
+  scaling_config {
+    desired_size = 1
+    min_size     = 1
+    max_size     = 2
+  }
+
+  update_config {
+    max_unavailable = 1
+  }
+
+  labels = {
+    environment = "dev"
+    role        = "general"
+  }
+
+  depends_on = [
+    aws_iam_role_policy_attachment.node,
+  ]
+
+  tags = {
+    Name = "${var.cluster_name}-general"
+  }
+}
+
+# EKS 버전과 호환되는 기본 애드온 버전 조회
+data "aws_eks_addon_version" "default" {
+  for_each = toset([
+    "vpc-cni",
+    "kube-proxy",
+    "coredns",
+  ])
+
+  addon_name         = each.value
+  kubernetes_version = var.kubernetes_version
+  most_recent        = false
+}
+
+# 노드 준비 후 기본 애드온을 EKS 관리형으로 전환
+resource "aws_eks_addon" "default" {
+  for_each = data.aws_eks_addon_version.default
+
+  cluster_name  = aws_eks_cluster.main.name
+  addon_name    = each.key
+  addon_version = each.value.version
+
+  resolve_conflicts_on_create = "OVERWRITE"
+  resolve_conflicts_on_update = "OVERWRITE"
+
+  preserve = true
+
+  depends_on = [
+    aws_eks_node_group.main,
+  ]
+}

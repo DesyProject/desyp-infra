@@ -1,0 +1,70 @@
+replicas: 1
+
+serviceAccount:
+  create: true
+  name: tempo
+  automountServiceAccountToken: true
+
+service:
+  type: ClusterIP
+
+persistence:
+  enabled: false
+
+extraVolumes:
+  - name: tempo-data
+    emptyDir:
+      sizeLimit: 3Gi
+
+tempo:
+  extraArgs:
+    target: all
+
+  reportingEnabled: false
+  multitenancyEnabled: false
+
+  retention: 72h
+
+  backendWorker:
+    compaction:
+      block_retention: 72h
+
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+
+  server:
+    http_listen_port: 3200
+
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: "0.0.0.0:4317"
+        http:
+          endpoint: "0.0.0.0:4318"
+
+  storage:
+    trace:
+      backend: s3
+      s3:
+        bucket: "${tempo_bucket_name}"
+        region: ap-northeast-2
+        endpoint: s3.ap-northeast-2.amazonaws.com
+        insecure: false
+      wal:
+        path: /var/tempo/wal
+
+  extraVolumeMounts:
+    - name: tempo-data
+      mountPath: /var/tempo
+
+  metricsGenerator:
+    enabled: false
+
+tempoQuery:
+  enabled: false

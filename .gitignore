@@ -1,0 +1,33 @@
+﻿# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+
+# 변수 파일 (IP 등 개인 정보)
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# override
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# CLI 설정 / 비밀 정보
+.terraformrc
+terraform.rc
+.env
+*.pem
+*.key
+kubeconfig*
+
+# OS / 에디터
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

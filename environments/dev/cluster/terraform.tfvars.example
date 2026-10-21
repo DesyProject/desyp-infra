@@ -1,0 +1,2 @@
+﻿# 본인 공인 IP 확인: Invoke-RestMethod -Uri "https://checkip.amazonaws.com"
+admin_cidr = "x.x.x.x/32"
