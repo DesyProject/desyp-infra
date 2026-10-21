@@ -16,10 +16,12 @@ resource "aws_eks_addon" "pod_identity" {
 }
 
 data "terraform_remote_state" "storage_test" {
-  backend = "local"
+  backend = "s3"
 
   config = {
-    path = "${path.module}/../storage-test/terraform.tfstate"
+    bucket = "desyp-tfstate-132568187261"
+    key    = "dev/storage-test/terraform.tfstate"
+    region = "ap-northeast-2"
   }
 }
 

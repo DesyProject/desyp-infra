@@ -1,8 +1,10 @@
 data "terraform_remote_state" "cluster" {
-  backend = "local"
+  backend = "s3"
 
   config = {
-    path = "${path.module}/../cluster/terraform.tfstate"
+    bucket = "desyp-tfstate-132568187261"
+    key    = "dev/cluster/terraform.tfstate"
+    region = "ap-northeast-2"
   }
 }
 

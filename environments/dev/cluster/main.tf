@@ -1,9 +1,11 @@
 # 기존 네트워크의 출력값 읽기
 data "terraform_remote_state" "network" {
-  backend = "local"
+  backend = "s3"
 
   config = {
-    path = "${path.module}/../network/terraform.tfstate"
+    bucket = "desyp-tfstate-132568187261"
+    key    = "dev/network/terraform.tfstate"
+    region = "ap-northeast-2"
   }
 }
 
