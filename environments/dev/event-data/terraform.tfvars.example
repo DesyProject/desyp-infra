@@ -1,0 +1,5 @@
+memorydb_node_type                       = "db.t4g.small"
+memorydb_snapshot_retention_limit        = 0
+dynamodb_point_in_time_recovery_enabled  = false
+dynamodb_deletion_protection_enabled     = false
+secret_recovery_window_in_days           = 0
