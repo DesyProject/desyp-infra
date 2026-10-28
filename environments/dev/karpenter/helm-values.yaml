@@ -1,0 +1,19 @@
+replicas: 1
+
+settings:
+  clusterName: desyp-dev-eks
+  interruptionQueue: Karpenter-desyp-dev-eks
+  eksControlPlane: true
+
+nodeSelector:
+  kubernetes.io/os: linux
+  eks.amazonaws.com/nodegroup: desyp-dev-eks-general
+
+controller:
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi

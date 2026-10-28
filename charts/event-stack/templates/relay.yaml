@@ -1,0 +1,93 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: relay
+  labels:
+    app.kubernetes.io/name: relay
+    app.kubernetes.io/part-of: event-stack
+spec:
+  replicas: {{ .Values.relay.replicas }}
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: relay
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: relay
+        app.kubernetes.io/part-of: event-stack
+    spec:
+      serviceAccountName: relay
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: relay
+          image: "{{ .Values.relay.image.repository }}:{{ .Values.relay.image.tag }}"
+          imagePullPolicy: {{ .Values.relay.image.pullPolicy }}
+          env:
+            - name: SPRING_CONFIG_IMPORT
+              value: "configtree:/mnt/secrets-store/"
+            - name: SPRING_DATA_REDIS_CLUSTER_NODES
+              value: "{{ .Values.memorydb.host }}:{{ .Values.memorydb.port }}"
+            - name: SPRING_DATA_REDIS_SSL_ENABLED
+              value: "true"
+            - name: SPRING_DATA_REDIS_CONNECT_TIMEOUT
+              value: "2s"
+            - name: SPRING_DATA_REDIS_TIMEOUT
+              value: {{ .Values.relay.redisCommandTimeout | quote }}
+            - name: RELAY_STREAM_KEY
+              value: {{ .Values.relay.streamKey | quote }}
+            - name: RELAY_BLOCK_TIMEOUT
+              value: {{ .Values.relay.blockTimeout | quote }}
+            - name: RELAY_CONSUMER_GROUP
+              value: {{ .Values.relay.consumerGroup | quote }}
+            - name: RELAY_READ_COUNT
+              value: {{ .Values.relay.readCount | quote }}
+            - name: RELAY_SQS_BATCH_SIZE
+              value: {{ .Values.relay.sqsBatchSize | quote }}
+            - name: RELAY_POLL_DELAY_MS
+              value: {{ .Values.relay.pollDelayMs | quote }}
+            - name: RELAY_CLAIM_MIN_IDLE
+              value: {{ .Values.relay.claimMinIdle | quote }}
+            - name: RELAY_AWS_REGION
+              value: {{ .Values.aws.region | quote }}
+            - name: RELAY_SQS_ENDPOINT
+              value: ""
+            - name: RELAY_SQS_QUEUE_URL
+              value: {{ .Values.sqs.queueUrl | quote }}
+            - name: RELAY_AWS_ACCESS_KEY
+              value: ""
+            - name: RELAY_AWS_SECRET_KEY
+              value: ""
+            - name: FAULT_INJECTION_ENABLED
+              value: "false"
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
+          resources:
+{{ toYaml .Values.relay.resources | indent 12 }}
+          volumeMounts:
+            - name: memorydb-secrets
+              mountPath: /mnt/secrets-store
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: memorydb-secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: event-memorydb
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: relay
