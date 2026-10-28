@@ -67,6 +67,12 @@ resource "aws_eks_cluster" "main" {
   }
 }
 
+resource "aws_ec2_tag" "cluster_security_group_karpenter_discovery" {
+  resource_id = aws_eks_cluster.main.vpc_config[0].cluster_security_group_id
+  key         = "karpenter.sh/discovery"
+  value       = var.cluster_name
+}
+
 # 현재 접속에 사용하는 IAM 역할을 EKS에 등록
 resource "aws_eks_access_entry" "admin" {
   cluster_name  = aws_eks_cluster.main.name
