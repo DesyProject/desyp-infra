@@ -20,6 +20,68 @@ resource "aws_subnet" "public" {
   }
 }
 
+resource "aws_subnet" "public_c" {
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = "10.0.2.0/24"
+  availability_zone       = "ap-northeast-2c"
+  map_public_ip_on_launch = true
+
+  tags = {
+    Name                     = "desyp-dev-public-c"
+    "kubernetes.io/role/elb" = "1"
+  }
+}
+
+resource "aws_subnet" "private_a" {
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = "10.0.100.0/24"
+  availability_zone       = "ap-northeast-2a"
+  map_public_ip_on_launch = false
+
+  tags = {
+    Name                              = "desyp-dev-private-a"
+    "kubernetes.io/role/internal-elb" = "1"
+    "karpenter.sh/discovery"           = var.cluster_name
+  }
+}
+
+resource "aws_subnet" "private_c" {
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = "10.0.101.0/24"
+  availability_zone       = "ap-northeast-2c"
+  map_public_ip_on_launch = false
+
+  tags = {
+    Name                              = "desyp-dev-private-c"
+    "kubernetes.io/role/internal-elb" = "1"
+    "karpenter.sh/discovery"           = var.cluster_name
+  }
+}
+
+resource "aws_subnet" "data_a" {
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = "10.0.200.0/24"
+  availability_zone       = "ap-northeast-2a"
+  map_public_ip_on_launch = false
+
+  tags = {
+    Name = "desyp-dev-data-a"
+    Tier = "data"
+  }
+}
+
+resource "aws_subnet" "data_c" {
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = "10.0.201.0/24"
+  availability_zone       = "ap-northeast-2c"
+  map_public_ip_on_launch = false
+
+  tags = {
+    Name = "desyp-dev-data-c"
+    Tier = "data"
+  }
+}
+
 resource "aws_internet_gateway" "main" {
   vpc_id = aws_vpc.main.id
 
@@ -46,68 +108,11 @@ resource "aws_route_table_association" "public" {
   route_table_id = aws_route_table.public.id
 }
 
-resource "aws_security_group" "test" {
-  name        = "desyp-dev-test"
-  description = "Security group for the test instance"
-  vpc_id      = aws_vpc.main.id
-
-  tags = {
-    Name = "desyp-dev-test-sg"
-  }
-}
-
-resource "aws_vpc_security_group_egress_rule" "all" {
-  security_group_id = aws_security_group.test.id
-  ip_protocol       = "-1"
-  cidr_ipv4         = "0.0.0.0/0"
-}
-
-# 두 번째 가용 영역의 퍼블릭 서브넷
-resource "aws_subnet" "public_c" {
-  vpc_id                  = aws_vpc.main.id
-  cidr_block              = "10.0.2.0/24"
-  availability_zone       = "ap-northeast-2c"
-  map_public_ip_on_launch = true
-
-  tags = {
-    Name                     = "desyp-dev-public-c"
-    "kubernetes.io/role/elb" = "1"
-  }
-}
-
-# 기존 퍼블릭 라우팅 테이블에 연결
 resource "aws_route_table_association" "public_c" {
   subnet_id      = aws_subnet.public_c.id
   route_table_id = aws_route_table.public.id
 }
 
-# EKS 노드용 프라이빗 서브넷 A
-resource "aws_subnet" "private_a" {
-  vpc_id                  = aws_vpc.main.id
-  cidr_block              = "10.0.100.0/24"
-  availability_zone       = "ap-northeast-2a"
-  map_public_ip_on_launch = false
-
-  tags = {
-    Name                              = "desyp-dev-private-a"
-    "kubernetes.io/role/internal-elb" = "1"
-  }
-}
-
-# EKS 노드용 프라이빗 서브넷 C
-resource "aws_subnet" "private_c" {
-  vpc_id                  = aws_vpc.main.id
-  cidr_block              = "10.0.101.0/24"
-  availability_zone       = "ap-northeast-2c"
-  map_public_ip_on_launch = false
-
-  tags = {
-    Name                              = "desyp-dev-private-c"
-    "kubernetes.io/role/internal-elb" = "1"
-  }
-}
-
-# NAT용 고정 공인 IP
 resource "aws_eip" "nat" {
   count = var.enable_nat_gateway ? 1 : 0
 
@@ -118,7 +123,6 @@ resource "aws_eip" "nat" {
   }
 }
 
-# 퍼블릭 서브넷 A에 NAT 생성
 resource "aws_nat_gateway" "main" {
   count = var.enable_nat_gateway ? 1 : 0
 
@@ -135,7 +139,6 @@ resource "aws_nat_gateway" "main" {
   }
 }
 
-# 두 프라이빗 서브넷이 공유할 라우팅 테이블
 resource "aws_route_table" "private" {
   vpc_id = aws_vpc.main.id
 
@@ -144,7 +147,6 @@ resource "aws_route_table" "private" {
   }
 }
 
-# 외부 목적지는 NAT로 전달
 resource "aws_route" "private_internet" {
   count = var.enable_nat_gateway ? 1 : 0
 
@@ -161,4 +163,116 @@ resource "aws_route_table_association" "private_a" {
 resource "aws_route_table_association" "private_c" {
   subnet_id      = aws_subnet.private_c.id
   route_table_id = aws_route_table.private.id
+}
+
+resource "aws_route_table" "data" {
+  vpc_id = aws_vpc.main.id
+
+  tags = {
+    Name = "desyp-dev-data-rt"
+  }
+}
+
+resource "aws_route_table_association" "data_a" {
+  subnet_id      = aws_subnet.data_a.id
+  route_table_id = aws_route_table.data.id
+}
+
+resource "aws_route_table_association" "data_c" {
+  subnet_id      = aws_subnet.data_c.id
+  route_table_id = aws_route_table.data.id
+}
+
+resource "aws_vpc_endpoint" "gateway" {
+  for_each = var.enable_gateway_endpoints ? toset([
+    "dynamodb",
+    "s3",
+  ]) : toset([])
+
+  vpc_id            = aws_vpc.main.id
+  service_name      = "com.amazonaws.ap-northeast-2.${each.value}"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [aws_route_table.private.id]
+
+  tags = {
+    Name = "desyp-dev-${each.value}-endpoint"
+  }
+}
+
+resource "aws_security_group" "interface_endpoints" {
+  count = var.enable_sqs_vpc_endpoint ? 1 : 0
+
+  name        = "desyp-dev-interface-endpoints"
+  description = "Allow HTTPS from EKS application subnets"
+  vpc_id      = aws_vpc.main.id
+
+  tags = {
+    Name = "desyp-dev-interface-endpoints-sg"
+  }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "interface_endpoints_a" {
+  count = var.enable_sqs_vpc_endpoint ? 1 : 0
+
+  security_group_id = aws_security_group.interface_endpoints[0].id
+  description       = "HTTPS from private application subnet A"
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  cidr_ipv4         = aws_subnet.private_a.cidr_block
+}
+
+resource "aws_vpc_security_group_ingress_rule" "interface_endpoints_c" {
+  count = var.enable_sqs_vpc_endpoint ? 1 : 0
+
+  security_group_id = aws_security_group.interface_endpoints[0].id
+  description       = "HTTPS from private application subnet C"
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  cidr_ipv4         = aws_subnet.private_c.cidr_block
+}
+
+resource "aws_vpc_security_group_egress_rule" "interface_endpoints" {
+  count = var.enable_sqs_vpc_endpoint ? 1 : 0
+
+  security_group_id = aws_security_group.interface_endpoints[0].id
+  ip_protocol       = "-1"
+  cidr_ipv4         = "0.0.0.0/0"
+}
+
+resource "aws_vpc_endpoint" "sqs" {
+  count = var.enable_sqs_vpc_endpoint ? 1 : 0
+
+  vpc_id              = aws_vpc.main.id
+  service_name        = "com.amazonaws.ap-northeast-2.sqs"
+  vpc_endpoint_type   = "Interface"
+  private_dns_enabled = true
+  subnet_ids = [
+    aws_subnet.private_a.id,
+    aws_subnet.private_c.id,
+  ]
+  security_group_ids = [
+    aws_security_group.interface_endpoints[0].id,
+  ]
+
+  tags = {
+    Name = "desyp-dev-sqs-endpoint"
+  }
+}
+
+resource "aws_security_group" "test" {
+  name        = "desyp-dev-test"
+  description = "Security group for the test instance"
+  vpc_id      = aws_vpc.main.id
+
+  tags = {
+    Name = "desyp-dev-test-sg"
+  }
+}
+
+resource "aws_vpc_security_group_egress_rule" "all" {
+  security_group_id = aws_security_group.test.id
+  ip_protocol       = "-1"
+  cidr_ipv4         = "0.0.0.0/0"
 }
