@@ -1,0 +1,17 @@
+relay:
+  autoscaling:
+    enabled: true
+    minReplicaCount: 2
+    maxReplicaCount: 10
+    scaleDownStabilizationSeconds: 120
+    lagCount: 500
+    activationLagCount: 100
+
+writer:
+  autoscaling:
+    enabled: true
+    minReplicaCount: 1
+    maxReplicaCount: 10
+    scaleDownStabilizationSeconds: 120
+    queueLength: 100
+    activationQueueLength: 10

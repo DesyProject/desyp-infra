@@ -1,0 +1,65 @@
+{{- if .Values.relay.autoscaling.enabled }}
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: relay-memorydb-auth
+  labels:
+    app.kubernetes.io/name: relay
+    app.kubernetes.io/part-of: event-stack
+spec:
+  awsSecretManager:
+    podIdentity:
+      provider: aws
+    region: {{ .Values.aws.region | quote }}
+    secrets:
+      - parameter: username
+        name: {{ .Values.memorydb.secretArn | quote }}
+        secretKey: username
+      - parameter: password
+        name: {{ .Values.memorydb.secretArn | quote }}
+        secretKey: password
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: relay
+  labels:
+    app.kubernetes.io/name: relay
+    app.kubernetes.io/part-of: event-stack
+spec:
+  scaleTargetRef:
+    name: relay
+  minReplicaCount: {{ .Values.relay.autoscaling.minReplicaCount }}
+  maxReplicaCount: {{ .Values.relay.autoscaling.maxReplicaCount }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          selectPolicy: Max
+          policies:
+            - type: Pods
+              value: 4
+              periodSeconds: 15
+            - type: Percent
+              value: 100
+              periodSeconds: 15
+        scaleDown:
+          stabilizationWindowSeconds: {{ .Values.relay.autoscaling.scaleDownStabilizationSeconds }}
+          selectPolicy: Max
+          policies:
+            - type: Percent
+              value: 50
+              periodSeconds: 60
+  triggers:
+    - type: redis-cluster-streams
+      metadata:
+        addresses: "{{ .Values.memorydb.host }}:{{ .Values.memorydb.port }}"
+        stream: {{ .Values.relay.streamKey | quote }}
+        consumerGroup: {{ .Values.relay.consumerGroup | quote }}
+        lagCount: {{ .Values.relay.autoscaling.lagCount | quote }}
+        activationLagCount: {{ .Values.relay.autoscaling.activationLagCount | quote }}
+        enableTLS: "true"
+      authenticationRef:
+        name: relay-memorydb-auth
+{{- end }}

@@ -6,7 +6,9 @@ metadata:
     app.kubernetes.io/name: relay
     app.kubernetes.io/part-of: event-stack
 spec:
+{{ if not .Values.relay.autoscaling.enabled }}
   replicas: {{ .Values.relay.replicas }}
+{{ end }}
   strategy:
     rollingUpdate:
       maxSurge: 1

@@ -25,7 +25,6 @@ eventApi:
       cpu: 250m
       memory: 512Mi
     limits:
-      cpu: "1"
       memory: 1Gi
 
 relay:
@@ -42,9 +41,16 @@ relay:
   claimMinIdle: 30s
   blockTimeout: 2s
   redisCommandTimeout: 5s
+  autoscaling:
+    enabled: false
+    minReplicaCount: 2
+    maxReplicaCount: 10
+    scaleDownStabilizationSeconds: 120
+    lagCount: 500
+    activationLagCount: 100
   resources:
     requests:
-      cpu: 250m
+      cpu: 750m
       memory: 512Mi
     limits:
       cpu: "1"
@@ -62,7 +68,7 @@ writer:
   workerThreads: 10
   resources:
     requests:
-      cpu: 250m
+      cpu: 500m
       memory: 512Mi
     limits:
       cpu: "1"

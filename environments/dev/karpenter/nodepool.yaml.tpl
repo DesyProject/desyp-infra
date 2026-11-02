@@ -71,7 +71,7 @@ spec:
       expireAfter: 720h
       terminationGracePeriod: 60s
   limits:
-    cpu: "8"
+    cpu: "32"
   disruption:
     consolidationPolicy: WhenEmptyOrUnderutilized
     consolidateAfter: 1m

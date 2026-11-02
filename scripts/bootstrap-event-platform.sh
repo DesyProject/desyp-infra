@@ -7,7 +7,31 @@ NAMESPACE="${NAMESPACE:-event}"
 RELEASE_NAME="${RELEASE_NAME:-event-stack}"
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CHART_DIR="$PROJECT_ROOT/charts/event-stack"
-VALUES_FILE="${VALUES_FILE:-$PROJECT_ROOT/environments/dev/event-stack/values.yaml}"
+BASE_VALUES_FILE="$PROJECT_ROOT/environments/dev/event-stack/values.yaml"
+KEDA_VALUES_FILE="$PROJECT_ROOT/environments/dev/event-stack/keda-values.yaml"
+EVENT_DATA_DIR="$PROJECT_ROOT/environments/dev/event-data"
+GENERATED_VALUES_FILE="${VALUES_FILE:-/tmp/desyp-event-stack-runtime-values.yaml}"
+
+if [[ -z "${VALUES_FILE:-}" ]]; then
+  memorydb_host="$(terraform -chdir="$EVENT_DATA_DIR" output -raw memorydb_endpoint)"
+  memorydb_port="$(terraform -chdir="$EVENT_DATA_DIR" output -raw memorydb_port)"
+  memorydb_secret_arn="$(terraform -chdir="$EVENT_DATA_DIR" output -raw memorydb_secret_arn)"
+  sqs_queue_url="$(terraform -chdir="$EVENT_DATA_DIR" output -raw sqs_queue_url)"
+  dynamodb_table_name="$(terraform -chdir="$EVENT_DATA_DIR" output -raw dynamodb_table_name)"
+
+  cat > "$GENERATED_VALUES_FILE" <<YAML
+memorydb:
+  host: $memorydb_host
+  port: $memorydb_port
+  secretArn: $memorydb_secret_arn
+
+sqs:
+  queueUrl: $sqs_queue_url
+
+dynamodb:
+  tableName: $dynamodb_table_name
+YAML
+fi
 
 current_context="$(kubectl config current-context)"
 
@@ -20,8 +44,11 @@ required_files=(
   "$PROJECT_ROOT/scripts/bootstrap-event-addons.sh"
   "$PROJECT_ROOT/scripts/bootstrap-karpenter.sh"
   "$PROJECT_ROOT/scripts/apply-karpenter-nodepool.sh"
+  "$PROJECT_ROOT/scripts/bootstrap-keda.sh"
   "$CHART_DIR/Chart.yaml"
-  "$VALUES_FILE"
+  "$BASE_VALUES_FILE"
+  "$GENERATED_VALUES_FILE"
+  "$KEDA_VALUES_FILE"
 )
 
 for file in "${required_files[@]}"; do
@@ -31,25 +58,30 @@ for file in "${required_files[@]}"; do
   fi
 done
 
-echo "[1/4] Event Add-ons 설치"
+echo "[1/5] Event Add-ons 설치"
 bash "$PROJECT_ROOT/scripts/bootstrap-event-addons.sh"
 
-echo "[2/4] Karpenter Controller 설치"
+echo "[2/5] Karpenter Controller 설치"
 bash "$PROJECT_ROOT/scripts/bootstrap-karpenter.sh"
 
-echo "[3/4] Karpenter NodePool 적용"
+echo "[3/5] Karpenter NodePool 적용"
 bash "$PROJECT_ROOT/scripts/apply-karpenter-nodepool.sh"
 
-echo "[4/4] Event Stack 배포"
+echo "[4/5] KEDA 설치"
+bash "$PROJECT_ROOT/scripts/bootstrap-keda.sh"
+
+echo "[5/5] Event Stack 배포"
 helm upgrade --install \
   "$RELEASE_NAME" \
   "$CHART_DIR" \
   --namespace "$NAMESPACE" \
   --create-namespace \
-  --values "$VALUES_FILE" \
+  --values "$BASE_VALUES_FILE" \
+  --values "$GENERATED_VALUES_FILE" \
+  --values "$KEDA_VALUES_FILE" \
   --atomic \
   --wait \
-  --timeout 10m
+  --timeout 15m
 
 for deployment in event-api relay writer; do
   kubectl rollout status \
