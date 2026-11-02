@@ -16,6 +16,14 @@ for command in aws docker terraform helm kubectl jq git awk sed; do
   require_command "$command"
 done
 
+for file in \
+  "$PROJECT_ROOT/scripts/bootstrap-alb-controller.sh" \
+  "$PROJECT_ROOT/scripts/bootstrap-metrics-server.sh" \
+  "$PROJECT_ROOT/scripts/bootstrap-event-platform.sh"
+do
+  [[ -f "$file" ]] || die "필수 파일이 없습니다: $file"
+done
+
 [[ -d "$APP_ROOT/.git" ]] || die "애플리케이션 Git 저장소가 없습니다: $APP_ROOT"
 
 if [[ -z "${IMAGE_TAG:-}" ]]; then
@@ -129,6 +137,10 @@ terraform_apply_root \
   karpenter \
   "$PROJECT_ROOT/environments/dev/karpenter"
 
+terraform_apply_root \
+  keda \
+  "$PROJECT_ROOT/environments/dev/keda"
+
 log "EKS kubeconfig 갱신"
 
 aws eks update-kubeconfig \
@@ -158,6 +170,16 @@ kubectl wait \
   node \
   --all \
   --timeout=10m
+
+log "AWS Load Balancer Controller 설치"
+
+EXPECTED_CONTEXT="$EXPECTED_CONTEXT" \
+bash "$PROJECT_ROOT/scripts/bootstrap-alb-controller.sh"
+
+log "Metrics Server 설치"
+
+EXPECTED_CONTEXT="$EXPECTED_CONTEXT" \
+bash "$PROJECT_ROOT/scripts/bootstrap-metrics-server.sh"
 
 log "동적 Helm Values 생성"
 
@@ -212,6 +234,11 @@ log "최종 검증"
 
 kubectl get nodes -o wide
 kubectl get deployment,pod,service -n event -o wide
+kubectl get deployment \
+  aws-load-balancer-controller \
+  metrics-server \
+  -n kube-system
+kubectl get apiservice v1beta1.metrics.k8s.io
 kubectl get ec2nodeclass/event nodepool/event-on-demand -o wide
 
 echo "이미지 태그: $IMAGE_TAG"
