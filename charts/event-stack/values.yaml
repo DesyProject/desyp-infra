@@ -5,6 +5,9 @@ memorydb:
   host: ""
   port: 6379
   secretArn: ""
+  topologyRefresh:
+    adaptive: true
+    period: 5s
 
 sqs:
   queueUrl: ""

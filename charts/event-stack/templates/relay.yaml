@@ -39,6 +39,10 @@ spec:
               value: "2s"
             - name: SPRING_DATA_REDIS_TIMEOUT
               value: {{ .Values.relay.redisCommandTimeout | quote }}
+            - name: SPRING_DATA_REDIS_LETTUCE_CLUSTER_REFRESH_ADAPTIVE
+              value: {{ .Values.memorydb.topologyRefresh.adaptive | quote }}
+            - name: SPRING_DATA_REDIS_LETTUCE_CLUSTER_REFRESH_PERIOD
+              value: {{ .Values.memorydb.topologyRefresh.period | quote }}
             - name: RELAY_STREAM_KEY
               value: {{ .Values.relay.streamKey | quote }}
             - name: RELAY_BLOCK_TIMEOUT
