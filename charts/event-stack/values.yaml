@@ -14,6 +14,9 @@ dynamodb:
 
 eventApi:
   replicas: 1
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
   image:
     repository: ""
     tag: ""
@@ -29,6 +32,9 @@ eventApi:
 
 relay:
   replicas: 1
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
   image:
     repository: ""
     tag: ""
@@ -58,6 +64,9 @@ relay:
 
 writer:
   replicas: 1
+  podDisruptionBudget:
+    enabled: false
+    maxUnavailable: 1
   image:
     repository: ""
     tag: ""

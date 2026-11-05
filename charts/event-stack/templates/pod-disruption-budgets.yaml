@@ -1,0 +1,44 @@
+{{- if .Values.eventApi.podDisruptionBudget.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: event-api
+  labels:
+    app.kubernetes.io/name: event-api
+    app.kubernetes.io/part-of: event-stack
+spec:
+  minAvailable: {{ .Values.eventApi.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: event-api
+{{- end }}
+{{- if .Values.relay.podDisruptionBudget.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: relay
+  labels:
+    app.kubernetes.io/name: relay
+    app.kubernetes.io/part-of: event-stack
+spec:
+  minAvailable: {{ .Values.relay.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: relay
+{{- end }}
+{{- if .Values.writer.podDisruptionBudget.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: writer
+  labels:
+    app.kubernetes.io/name: writer
+    app.kubernetes.io/part-of: event-stack
+spec:
+  maxUnavailable: {{ .Values.writer.podDisruptionBudget.maxUnavailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: writer
+{{- end }}

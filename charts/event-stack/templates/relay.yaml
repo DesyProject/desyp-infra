@@ -93,3 +93,10 @@ spec:
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: relay
+        - maxSkew: 1
+          minDomains: 2
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: relay

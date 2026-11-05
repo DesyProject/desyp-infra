@@ -1,4 +1,12 @@
+eventApi:
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 2
+
 relay:
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
   autoscaling:
     enabled: true
     minReplicaCount: 2
@@ -8,6 +16,9 @@ relay:
     activationLagCount: 100
 
 writer:
+  podDisruptionBudget:
+    enabled: true
+    maxUnavailable: 1
   autoscaling:
     enabled: true
     minReplicaCount: 1
