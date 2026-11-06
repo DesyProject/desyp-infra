@@ -18,6 +18,8 @@ K6_CPU_LIMIT="${K6_CPU_LIMIT:-2}"
 K6_MEMORY_REQUEST="${K6_MEMORY_REQUEST:-512Mi}"
 K6_MEMORY_LIMIT="${K6_MEMORY_LIMIT:-1Gi}"
 KEEP_RESOURCES="${KEEP_RESOURCES:-false}"
+RETRY_ENABLED="${RETRY_ENABLED:-false}"
+RETRY_WINDOW_MS="${RETRY_WINDOW_MS:-45000}"
 
 for command in kubectl jq awk tee date; do
   command -v "$command" >/dev/null 2>&1 || {
@@ -139,6 +141,10 @@ spec:
               value: "$PRE_ALLOCATED_VUS"
             - name: MAX_VUS
               value: "$MAX_VUS"
+            - name: RETRY_ENABLED
+              value: "$RETRY_ENABLED"
+            - name: RETRY_WINDOW_MS
+              value: "$RETRY_WINDOW_MS"
           resources:
             requests:
               cpu: $K6_CPU_REQUEST
