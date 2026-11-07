@@ -24,6 +24,11 @@ output "cloudfront_domain_name" {
   value       = try(aws_cloudfront_distribution.edge[0].domain_name, null)
 }
 
+output "waf_web_acl_arn" {
+  description = "CloudFront WAF web ACL ARN"
+  value       = aws_wafv2_web_acl.edge.arn
+}
+
 output "custom_domain_name_servers" {
   description = "Add these NS values to the parent desyp.site hosted zone before enabling the custom domain"
   value       = try(aws_route53_zone.custom[0].name_servers, [])

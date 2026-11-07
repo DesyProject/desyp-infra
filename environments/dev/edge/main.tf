@@ -108,6 +108,90 @@ resource "aws_acm_certificate_validation" "custom" {
   ]
 }
 
+resource "aws_wafv2_web_acl" "edge" {
+  provider = aws.us_east_1
+
+  name        = "desyp-dev-event-edge"
+  description = "CloudFront protection for the DesyP Event API"
+  scope       = "CLOUDFRONT"
+
+  default_action {
+    allow {}
+  }
+
+  rule {
+    name     = "AWSManagedRulesCommonRuleSet"
+    priority = 10
+
+    override_action {
+      none {}
+    }
+
+    statement {
+      managed_rule_group_statement {
+        name        = "AWSManagedRulesCommonRuleSet"
+        vendor_name = "AWS"
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "desyp-common-rule-set"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  rule {
+    name     = "AWSManagedRulesKnownBadInputsRuleSet"
+    priority = 20
+
+    override_action {
+      none {}
+    }
+
+    statement {
+      managed_rule_group_statement {
+        name        = "AWSManagedRulesKnownBadInputsRuleSet"
+        vendor_name = "AWS"
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "desyp-known-bad-inputs"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  rule {
+    name     = "PerIpRateLimit"
+    priority = 30
+
+    action {
+      block {}
+    }
+
+    statement {
+      rate_based_statement {
+        aggregate_key_type = "IP"
+        limit              = var.waf_rate_limit
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "desyp-per-ip-rate-limit"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  visibility_config {
+    cloudwatch_metrics_enabled = true
+    metric_name                = "desyp-event-edge"
+    sampled_requests_enabled   = true
+  }
+}
+
 resource "aws_cloudfront_distribution" "edge" {
   count = var.alb_dns_name == "" ? 0 : 1
 
@@ -116,6 +200,7 @@ resource "aws_cloudfront_distribution" "edge" {
   comment         = "DesyP Event API edge"
   price_class     = "PriceClass_200"
   aliases         = var.enable_custom_domain ? [var.custom_domain_name] : []
+  web_acl_id      = aws_wafv2_web_acl.edge.arn
 
   origin {
     domain_name = var.alb_dns_name

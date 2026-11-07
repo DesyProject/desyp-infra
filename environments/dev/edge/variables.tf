@@ -15,3 +15,14 @@ variable "enable_custom_domain" {
   description = "Attach the delegated custom domain and ACM certificate to CloudFront"
   default     = false
 }
+
+variable "waf_rate_limit" {
+  type        = number
+  description = "Maximum requests allowed from one source IP during the WAF five-minute evaluation window"
+  default     = 2000
+
+  validation {
+    condition     = var.waf_rate_limit >= 100
+    error_message = "waf_rate_limit must be at least 100."
+  }
+}
