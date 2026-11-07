@@ -117,6 +117,7 @@ resource "aws_iam_role" "event_service" {
 
       Condition = {
         StringEquals = {
+          "aws:RequestTag/eks-cluster-name"           = var.cluster_name
           "aws:RequestTag/kubernetes-namespace"       = local.event_namespace
           "aws:RequestTag/kubernetes-service-account" = each.value.service_account
         }

@@ -32,6 +32,12 @@ data "aws_iam_policy_document" "pod_identity_assume_role" {
 
     condition {
       test     = "StringEquals"
+      variable = "aws:RequestTag/eks-cluster-name"
+      values   = [data.terraform_remote_state.cluster.outputs.cluster_name]
+    }
+
+    condition {
+      test     = "StringEquals"
       variable = "aws:RequestTag/kubernetes-namespace"
       values   = ["kube-system"]
     }

@@ -8,6 +8,11 @@ data "terraform_remote_state" "network" {
   }
 }
 
+
+data "aws_eks_cluster" "event" {
+  name = "desyp-dev-eks"
+}
+
 data "aws_ec2_managed_prefix_list" "cloudfront_origin" {
   name = "com.amazonaws.global.cloudfront.origin-facing"
 }
@@ -45,12 +50,22 @@ resource "aws_vpc_security_group_ingress_rule" "cloudfront_http" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "event_api" {
-  security_group_id = aws_security_group.edge_alb.id
-  description       = "Event API Pod targets"
-  cidr_ipv4         = data.terraform_remote_state.network.outputs.vpc_cidr_block
-  ip_protocol       = "tcp"
-  from_port         = 8080
-  to_port           = 8080
+  security_group_id            = aws_security_group.edge_alb.id
+  description                  = "Event API Pod targets"
+  referenced_security_group_id = data.aws_eks_cluster.event.vpc_config[0].cluster_security_group_id
+  ip_protocol                  = "tcp"
+  from_port                    = 8080
+  to_port                      = 8080
+}
+
+
+resource "aws_vpc_security_group_ingress_rule" "edge_alb_to_event_api" {
+  security_group_id            = data.aws_eks_cluster.event.vpc_config[0].cluster_security_group_id
+  description                  = "Event API traffic from edge ALB"
+  referenced_security_group_id = aws_security_group.edge_alb.id
+  ip_protocol                  = "tcp"
+  from_port                    = 8080
+  to_port                      = 8080
 }
 
 resource "aws_route53_zone" "custom" {

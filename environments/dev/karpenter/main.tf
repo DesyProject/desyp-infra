@@ -10,6 +10,41 @@ data "terraform_remote_state" "cluster" {
   }
 }
 
+data "aws_iam_policy_document" "karpenter_pod_identity_trust" {
+  statement {
+    sid    = "PodIdentity"
+    effect = "Allow"
+
+    actions = [
+      "sts:AssumeRole",
+      "sts:TagSession",
+    ]
+
+    principals {
+      type        = "Service"
+      identifiers = ["pods.eks.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/eks-cluster-name"
+      values   = [data.terraform_remote_state.cluster.outputs.cluster_name]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/kubernetes-namespace"
+      values   = ["kube-system"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/kubernetes-service-account"
+      values   = ["karpenter"]
+    }
+  }
+}
+
 module "karpenter" {
   source  = "terraform-aws-modules/eks/aws//modules/karpenter"
   version = "21.25.0"
@@ -19,8 +54,9 @@ module "karpenter" {
   namespace       = "kube-system"
   service_account = "karpenter"
 
-  create_pod_identity_association = true
-  enable_inline_policy            = true
+  create_pod_identity_association           = true
+  iam_role_override_assume_policy_documents = [data.aws_iam_policy_document.karpenter_pod_identity_trust.json]
+  enable_inline_policy                      = true
 
   # The managed node group remains as stable baseline capacity for system
   # components and the Karpenter controller. Karpenter-created nodes reuse its

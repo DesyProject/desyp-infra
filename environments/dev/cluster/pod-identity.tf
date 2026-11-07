@@ -54,6 +54,7 @@ resource "aws_iam_role" "monitoring_s3" {
 
       Condition = {
         StringEquals = {
+          "aws:RequestTag/eks-cluster-name"           = var.cluster_name
           "aws:RequestTag/kubernetes-namespace"       = "monitoring"
           "aws:RequestTag/kubernetes-service-account" = each.value
         }
