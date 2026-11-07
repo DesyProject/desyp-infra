@@ -15,6 +15,16 @@ sqs:
 dynamodb:
   tableName: ""
 
+networkPolicy:
+  vpcCidr: 10.0.0.0/16
+  podIdentityIpv4Cidr: 169.254.170.23/32
+  writer:
+    enabled: false
+  relay:
+    enabled: false
+  eventApi:
+    enabled: false
+
 eventApi:
   replicas: 1
   podDisruptionBudget:
@@ -85,3 +95,4 @@ writer:
     limits:
       cpu: "1"
       memory: 1Gi
+

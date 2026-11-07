@@ -220,6 +220,10 @@ resource "aws_eks_addon" "default" {
   resolve_conflicts_on_create = "OVERWRITE"
   resolve_conflicts_on_update = "OVERWRITE"
 
+  configuration_values = each.key == "vpc-cni" ? jsonencode({
+    enableNetworkPolicy = "true"
+  }) : null
+
   preserve = true
 
   depends_on = [
