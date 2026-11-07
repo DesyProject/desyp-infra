@@ -120,25 +120,43 @@ kubectl delete ingress event-api-public \
   --namespace event \
   --ignore-not-found
 
+kubectl delete ingress event-api-edge \
+  --namespace event \
+  --ignore-not-found
+
 alb_deadline=$((SECONDS + 600))
 
 while (( SECONDS < alb_deadline )); do
-  if ! aws elbv2 describe-load-balancers \
-    --profile "$AWS_PROFILE" \
-    --region "$AWS_REGION" \
-    --names desyp-dev-event-api >/dev/null 2>&1; then
+  remaining_albs=0
+
+  for alb_name in desyp-dev-event-api desyp-dev-event-edge; do
+    if aws elbv2 describe-load-balancers \
+      --profile "$AWS_PROFILE" \
+      --region "$AWS_REGION" \
+      --names "$alb_name" >/dev/null 2>&1; then
+      remaining_albs=$((remaining_albs + 1))
+    fi
+  done
+
+  if (( remaining_albs == 0 )); then
     break
   fi
 
   sleep 10
 done
 
-if aws elbv2 describe-load-balancers \
-  --profile "$AWS_PROFILE" \
-  --region "$AWS_REGION" \
-  --names desyp-dev-event-api >/dev/null 2>&1; then
-  die "외부 ALB가 제한 시간 안에 삭제되지 않았습니다."
-fi
+for alb_name in desyp-dev-event-api desyp-dev-event-edge; do
+  if aws elbv2 describe-load-balancers \
+    --profile "$AWS_PROFILE" \
+    --region "$AWS_REGION" \
+    --names "$alb_name" >/dev/null 2>&1; then
+    die "$alb_name ALB가 제한 시간 안에 삭제되지 않았습니다."
+  fi
+done
+
+terraform_destroy \
+  edge \
+  "$PROJECT_ROOT/environments/dev/edge"
 
 terraform_destroy \
   external-load-test \

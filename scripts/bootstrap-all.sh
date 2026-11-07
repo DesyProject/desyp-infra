@@ -19,7 +19,8 @@ done
 for file in \
   "$PROJECT_ROOT/scripts/bootstrap-alb-controller.sh" \
   "$PROJECT_ROOT/scripts/bootstrap-metrics-server.sh" \
-  "$PROJECT_ROOT/scripts/bootstrap-event-platform.sh"
+  "$PROJECT_ROOT/scripts/bootstrap-event-platform.sh" \
+  "$PROJECT_ROOT/scripts/bootstrap-edge.sh"
 do
   [[ -f "$file" ]] || die "필수 파일이 없습니다: $file"
 done
@@ -230,10 +231,15 @@ VALUES_FILE="$GENERATED_VALUES" \
 EXPECTED_CONTEXT="$EXPECTED_CONTEXT" \
 bash "$PROJECT_ROOT/scripts/bootstrap-event-platform.sh"
 
+log "CloudFront 외부 요청 경로 구성"
+
+EXPECTED_CONTEXT="$EXPECTED_CONTEXT" \
+bash "$PROJECT_ROOT/scripts/bootstrap-edge.sh"
+
 log "최종 검증"
 
 kubectl get nodes -o wide
-kubectl get deployment,pod,service -n event -o wide
+kubectl get deployment,pod,service,ingress -n event -o wide
 kubectl get deployment \
   aws-load-balancer-controller \
   metrics-server \
