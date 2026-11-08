@@ -100,11 +100,14 @@ spec:
               secretProviderClass: event-memorydb
       topologySpreadConstraints:
         - maxSkew: 1
+          minDomains: 2
           topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: ScheduleAnyway
+          whenUnsatisfiable: DoNotSchedule
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: event-api
+          matchLabelKeys:
+            - pod-template-hash
         - maxSkew: 1
           minDomains: 2
           topologyKey: kubernetes.io/hostname
@@ -112,6 +115,8 @@ spec:
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: event-api
+          matchLabelKeys:
+            - pod-template-hash
 ---
 apiVersion: v1
 kind: Service

@@ -173,9 +173,9 @@ resource "aws_eks_node_group" "main" {
   }
 
   scaling_config {
-    desired_size = 1
-    min_size     = 1
-    max_size     = 2
+    desired_size = 2
+    min_size     = 2
+    max_size     = 3
   }
 
   update_config {
@@ -222,6 +222,24 @@ resource "aws_eks_addon" "default" {
 
   configuration_values = each.key == "vpc-cni" ? jsonencode({
     enableNetworkPolicy = "true"
+    }) : each.key == "coredns" ? jsonencode({
+    replicaCount = 2
+    topologySpreadConstraints = [
+      {
+        maxSkew           = 1
+        minDomains        = 2
+        topologyKey       = "topology.kubernetes.io/zone"
+        whenUnsatisfiable = "DoNotSchedule"
+        labelSelector = {
+          matchLabels = {
+            "k8s-app" = "kube-dns"
+          }
+        }
+        matchLabelKeys = [
+          "pod-template-hash"
+        ]
+      }
+    ]
   }) : null
 
   preserve = true

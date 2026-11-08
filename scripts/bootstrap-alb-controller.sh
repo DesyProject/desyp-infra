@@ -12,6 +12,7 @@ CLUSTER_NAME="${CLUSTER_NAME:-desyp-dev-eks}"
 CHART_VERSION="${AWS_LBC_CHART_VERSION:-3.6.2}"
 TERRAFORM_DIR="$PROJECT_ROOT/environments/dev/alb-controller"
 NETWORK_DIR="$PROJECT_ROOT/environments/dev/network"
+ALB_VALUES_FILE="$PROJECT_ROOT/environments/dev/alb-controller/helm-values.yaml"
 
 for command in aws terraform helm kubectl jq; do
   require_command "$command"
@@ -19,6 +20,9 @@ done
 
 [[ "$(kubectl config current-context)" == "$EXPECTED_CONTEXT" ]] || \
   die "현재 kubectl context가 $EXPECTED_CONTEXT가 아닙니다."
+
+[[ -f "$ALB_VALUES_FILE" ]] || \
+  die "Helm values 파일이 없습니다: $ALB_VALUES_FILE"
 
 export AWS_PROFILE
 export AWS_REGION
@@ -44,10 +48,10 @@ helm upgrade --install aws-load-balancer-controller \
   eks/aws-load-balancer-controller \
   --namespace kube-system \
   --version "$CHART_VERSION" \
+  --values "$ALB_VALUES_FILE" \
   --set "clusterName=$CLUSTER_NAME" \
   --set "region=$AWS_REGION" \
   --set "vpcId=$vpc_id" \
-  --set replicaCount=2 \
   --set serviceAccount.create=false \
   --set serviceAccount.name=aws-load-balancer-controller \
   --atomic \

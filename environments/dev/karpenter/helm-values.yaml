@@ -1,5 +1,4 @@
-replicas: 1
-
+replicas: 2
 settings:
   clusterName: desyp-dev-eks
   interruptionQueue: Karpenter-desyp-dev-eks
