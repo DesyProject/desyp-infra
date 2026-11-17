@@ -30,12 +30,14 @@ cleanup() {
   kubectl delete pod "$PROBE_POD" \
     --namespace "$NAMESPACE" \
     --ignore-not-found \
-    --wait=false >/dev/null 2>&1 || true
+    --wait=true \
+    --timeout=2m >/dev/null 2>&1 || true
 
   kubectl delete deployment "$FAULT_DEPLOYMENT" \
     --namespace "$NAMESPACE" \
     --ignore-not-found \
-    --wait=false >/dev/null 2>&1 || true
+    --wait=true \
+    --timeout=2m >/dev/null 2>&1 || true
 }
 
 trap cleanup EXIT
