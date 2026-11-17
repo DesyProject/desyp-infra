@@ -10,7 +10,7 @@ BASE_DEPLOYMENT="${BASE_DEPLOYMENT:-writer}"
 FAULT_DEPLOYMENT="${FAULT_DEPLOYMENT:-writer-fault}"
 FAULT_POLICY="${FAULT_POLICY:-writer-fault}"
 SCALED_OBJECT="${SCALED_OBJECT:-writer}"
-TRIGGER_PREFIX="${TRIGGER_PREFIX:-writer-before-dynamodb-}"
+TRIGGER_PREFIX="${TRIGGER_PREFIX:-}"
 EVENT_ID="${EVENT_ID:-event-001}"
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 INFRA_ROOT="${INFRA_ROOT:-$PROJECT_ROOT}"
@@ -39,7 +39,8 @@ cleanup() {
   kubectl delete deployment "$FAULT_DEPLOYMENT" \
     --namespace "$NAMESPACE" \
     --ignore-not-found \
-    --wait=false >/dev/null 2>&1 || true
+    --wait=true \
+    --timeout=2m >/dev/null 2>&1 || true
 
   kubectl delete networkpolicy "$FAULT_POLICY" \
     --namespace "$NAMESPACE" \
@@ -110,7 +111,9 @@ read -r visible invisible <<<"$(get_queue_counts)"
 cleanup
 
 dynamo_before="$(get_dynamo_count)"
-request_id="${TRIGGER_PREFIX}$(date +%s%N)"
+request_id="$(cat /proc/sys/kernel/random/uuid)"
+trigger_prefix="${TRIGGER_PREFIX:-${request_id%%-*}}"
+instagram_id="writer.before.$(date +%s)"
 
 kubectl annotate scaledobject "$SCALED_OBJECT" \
   --namespace "$NAMESPACE" \
@@ -179,7 +182,7 @@ kubectl get deployment "$BASE_DEPLOYMENT" \
   --output json |
 jq \
   --arg name "$FAULT_DEPLOYMENT" \
-  --arg prefix "$TRIGGER_PREFIX" '
+  --arg prefix "$trigger_prefix" '
   del(
     .metadata.annotations,
     .metadata.creationTimestamp,
@@ -252,8 +255,8 @@ http_code="$(
     --output /tmp/writer-boundary-response.json \
     --write-out '%{http_code}' \
     -H 'Content-Type: application/json' \
-    --data "{\"requestId\":\"$request_id\",\"instagramId\":\"$request_id\"}" \
-    "https://$cloudfront_domain/api/events/$EVENT_ID/entries"
+    --data "{\"requestId\":\"$request_id\",\"instagramId\":\"$instagram_id\",\"ageConfirmed\":true,\"agreeInstagramCollection\":true}" \
+    "https://$cloudfront_domain/api/event/entries"
 )"
 
 cat /tmp/writer-boundary-response.json
