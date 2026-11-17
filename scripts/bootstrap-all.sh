@@ -148,7 +148,7 @@ for service in event-api relay writer; do
       --profile "$AWS_PROFILE" \
       --region "$AWS_REGION" \
       --repository-name "$repository" \
-      --image-ids "imageTag=$IMAGE_TAG" \
+      --image-ids "imageTag=$image_tag" \
       --output json 2>&1
   )"
   describe_exit=$?
