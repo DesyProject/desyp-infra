@@ -54,6 +54,18 @@ spec:
               value: graceful
             - name: SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE
               value: "20s"
+            - name: PORT
+              value: "8080"
+            - name: EVENT_ID
+              value: {{ .Values.eventApi.config.eventId | quote }}
+            - name: EVENT_START_AT
+              value: {{ .Values.eventApi.config.startAt | quote }}
+            - name: EVENT_END_AT
+              value: {{ .Values.eventApi.config.endAt | quote }}
+            - name: EVENT_RANDOM_NUMBER
+              value: {{ .Values.eventApi.config.randomNumber | quote }}
+            - name: EVENT_ALLOWED_ORIGINS
+              value: {{ .Values.eventApi.config.allowedOrigins | quote }}
             - name: FAULT_INJECTION_ENABLED
               value: "false"
           startupProbe:

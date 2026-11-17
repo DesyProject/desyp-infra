@@ -5,12 +5,18 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$PROJECT_ROOT/scripts/lib/bootstrap-common.sh"
 
-APP_ROOT="${APP_ROOT:-$HOME/event-project}"
+WORKER_ROOT="${WORKER_ROOT:-${APP_ROOT:-$HOME/event-project}}"
+EVENT_API_ROOT="${EVENT_API_ROOT:-$HOME/desyp-entry}"
 AWS_PROFILE="${AWS_PROFILE:-event-dev}"
 AWS_REGION="${AWS_REGION:-ap-northeast-2}"
 EXPECTED_ACCOUNT_ID="${EXPECTED_ACCOUNT_ID:-132568187261}"
 EXPECTED_CONTEXT="${EXPECTED_CONTEXT:-desyp-dev}"
 GENERATED_VALUES="${GENERATED_VALUES:-/tmp/desyp-event-stack-values.yaml}"
+EVENT_ID="${EVENT_ID:-event-001}"
+EVENT_START_AT="${EVENT_START_AT:-}"
+EVENT_END_AT="${EVENT_END_AT:-}"
+EVENT_RANDOM_NUMBER="${EVENT_RANDOM_NUMBER:-}"
+EVENT_ALLOWED_ORIGINS="${EVENT_ALLOWED_ORIGINS:-}"
 
 for command in aws docker terraform helm kubectl jq git awk sed; do
   require_command "$command"
@@ -25,21 +31,47 @@ do
   [[ -f "$file" ]] || die "필수 파일이 없습니다: $file"
 done
 
-[[ -d "$APP_ROOT/.git" ]] || die "애플리케이션 Git 저장소가 없습니다: $APP_ROOT"
+[[ -d "$WORKER_ROOT/.git" ]] || die "Relay·Writer Git 저장소가 없습니다: $WORKER_ROOT"
+[[ -d "$EVENT_API_ROOT/.git" ]] || die "Event API Git 저장소가 없습니다: $EVENT_API_ROOT"
 
-if [[ -z "${IMAGE_TAG:-}" ]]; then
-  if [[ -n "$(git -C "$APP_ROOT" status --porcelain)" ]]; then
-    die "애플리케이션 저장소에 미커밋 변경이 있습니다. 커밋하거나 IMAGE_TAG를 직접 지정하세요."
+for variable in EVENT_START_AT EVENT_END_AT EVENT_RANDOM_NUMBER EVENT_ALLOWED_ORIGINS; do
+  [[ -n "${!variable}" ]] || die "필수 환경 변수가 없습니다: $variable"
+done
+
+[[ "$EVENT_RANDOM_NUMBER" =~ ^[1-9][0-9]*$ ]] || \
+  die "EVENT_RANDOM_NUMBER는 양의 정수여야 합니다."
+
+resolve_image_tag() {
+  local repository="$1"
+  local requested_tag="$2"
+
+  if [[ -n "$requested_tag" ]]; then
+    printf '%s\n' "$requested_tag"
+    return
   fi
 
-  IMAGE_TAG="$(git -C "$APP_ROOT" rev-parse --short=12 HEAD)"
-fi
+  if [[ -n "$(git -C "$repository" status --porcelain)" ]]; then
+    die "Git 저장소에 미커밋 변경이 있습니다: $repository"
+  fi
 
-[[ "$IMAGE_TAG" =~ ^[A-Za-z0-9._-]+$ ]] || die "사용할 수 없는 이미지 태그입니다: $IMAGE_TAG"
+  git -C "$repository" rev-parse --short=12 HEAD
+}
 
-for service in event-api relay writer; do
-  [[ -f "$APP_ROOT/services/$service/Dockerfile" ]] || \
-    die "Dockerfile이 없습니다: $APP_ROOT/services/$service/Dockerfile"
+shared_image_tag="${IMAGE_TAG:-}"
+EVENT_API_IMAGE_TAG="$(resolve_image_tag "$EVENT_API_ROOT" "${EVENT_API_IMAGE_TAG:-$shared_image_tag}")"
+WORKER_IMAGE_TAG="$(resolve_image_tag "$WORKER_ROOT" "${WORKER_IMAGE_TAG:-$shared_image_tag}")"
+
+for image_tag in "$EVENT_API_IMAGE_TAG" "$WORKER_IMAGE_TAG"; do
+  [[ "$image_tag" =~ ^[A-Za-z0-9._-]+$ ]] || \
+    die "사용할 수 없는 이미지 태그입니다: $image_tag"
+done
+
+[[ -f "$EVENT_API_ROOT/Dockerfile" ]] || \
+  die "Dockerfile이 없습니다: $EVENT_API_ROOT/Dockerfile"
+
+for service in relay writer; do
+  [[ -f "$WORKER_ROOT/services/$service/Dockerfile" ]] || \
+    die "Dockerfile이 없습니다: $WORKER_ROOT/services/$service/Dockerfile"
 done
 
 if ! aws sts get-caller-identity \
@@ -98,7 +130,16 @@ aws ecr get-login-password \
 
 for service in event-api relay writer; do
   repository="desyp-dev-$service"
-  image="$registry/$repository:$IMAGE_TAG"
+
+  if [[ "$service" == "event-api" ]]; then
+    image_tag="$EVENT_API_IMAGE_TAG"
+    build_context="$EVENT_API_ROOT"
+  else
+    image_tag="$WORKER_IMAGE_TAG"
+    build_context="$WORKER_ROOT/services/$service"
+  fi
+
+  image="$registry/$repository:$image_tag"
   describe_output=""
 
   set +e
@@ -125,7 +166,7 @@ for service in event-api relay writer; do
   docker build \
     --platform linux/amd64 \
     --tag "$image" \
-    "$APP_ROOT/services/$service"
+    "$build_context"
 
   docker push "$image"
 done
@@ -190,6 +231,10 @@ memorydb_port="$(terraform -chdir="$EVENT_DATA_DIR" output -raw memorydb_port)"
 memorydb_secret_arn="$(terraform -chdir="$EVENT_DATA_DIR" output -raw memorydb_secret_arn)"
 sqs_queue_url="$(terraform -chdir="$EVENT_DATA_DIR" output -raw sqs_queue_url)"
 dynamodb_table_name="$(terraform -chdir="$EVENT_DATA_DIR" output -raw dynamodb_table_name)"
+event_id_yaml="$(jq -Rn --arg value "$EVENT_ID" '$value')"
+event_start_at_yaml="$(jq -Rn --arg value "$EVENT_START_AT" '$value')"
+event_end_at_yaml="$(jq -Rn --arg value "$EVENT_END_AT" '$value')"
+event_allowed_origins_yaml="$(jq -Rn --arg value "$EVENT_ALLOWED_ORIGINS" '$value')"
 
 cat > "$GENERATED_VALUES" <<YAML
 aws:
@@ -207,20 +252,26 @@ dynamodb:
   tableName: $dynamodb_table_name
 
 eventApi:
+  config:
+    eventId: $event_id_yaml
+    startAt: $event_start_at_yaml
+    endAt: $event_end_at_yaml
+    randomNumber: $EVENT_RANDOM_NUMBER
+    allowedOrigins: $event_allowed_origins_yaml
   image:
     repository: $registry/desyp-dev-event-api
-    tag: $IMAGE_TAG
+    tag: $EVENT_API_IMAGE_TAG
 
 relay:
   image:
     repository: $registry/desyp-dev-relay
-    tag: $IMAGE_TAG
+    tag: $WORKER_IMAGE_TAG
 
 writer:
   replicas: 1
   image:
     repository: $registry/desyp-dev-writer
-    tag: $IMAGE_TAG
+    tag: $WORKER_IMAGE_TAG
 YAML
 
 cat "$GENERATED_VALUES"
@@ -247,5 +298,6 @@ kubectl get deployment \
 kubectl get apiservice v1beta1.metrics.k8s.io
 kubectl get ec2nodeclass/event nodepool/event-on-demand -o wide
 
-echo "이미지 태그: $IMAGE_TAG"
+echo "Event API 이미지 태그: $EVENT_API_IMAGE_TAG"
+echo "Relay·Writer 이미지 태그: $WORKER_IMAGE_TAG"
 echo "전체 인프라와 Event Platform 구성이 완료됐습니다."
