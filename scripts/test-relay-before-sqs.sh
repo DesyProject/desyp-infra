@@ -137,6 +137,28 @@ done
   exit 1
 }
 
+deadline=$((SECONDS + 180))
+base_pod_count=1
+
+while (( SECONDS < deadline )); do
+  base_pod_count="$(
+    kubectl get pods \
+      --namespace "$NAMESPACE" \
+      --selector "app.kubernetes.io/name=$BASE_DEPLOYMENT" \
+      --output json |
+    jq '.items | length'
+  )"
+
+  (( base_pod_count == 0 )) && break
+  echo "기본 Relay Pod 종료 대기: $base_pod_count"
+  sleep 2
+done
+
+(( base_pod_count == 0 )) || {
+  echo "기본 Relay Pod가 종료되지 않았습니다." >&2
+  exit 1
+}
+
 kubectl get networkpolicy "$BASE_DEPLOYMENT" \
   --namespace "$NAMESPACE" \
   --output json |
