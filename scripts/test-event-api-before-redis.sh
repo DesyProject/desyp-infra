@@ -9,7 +9,7 @@ AWS_REGION="${AWS_REGION:-ap-northeast-2}"
 BASE_DEPLOYMENT="${BASE_DEPLOYMENT:-event-api}"
 FAULT_DEPLOYMENT="${FAULT_DEPLOYMENT:-event-api-fault}"
 PROBE_POD="${PROBE_POD:-before-redis-probe}"
-TRIGGER_PREFIX="${TRIGGER_PREFIX:-before-redis-}"
+TRIGGER_PREFIX="${TRIGGER_PREFIX:-}"
 EVENT_ID="${EVENT_ID:-event-001}"
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EVENT_DATA_DIR="${EVENT_DATA_DIR:-$PROJECT_ROOT/environments/dev/event-data}"
@@ -69,12 +69,14 @@ get_dynamo_count() {
 cleanup
 
 dynamo_before="$(get_dynamo_count)"
-request_id="${TRIGGER_PREFIX}$(date +%s%N)"
+request_id="$(cat /proc/sys/kernel/random/uuid)"
+trigger_prefix="${TRIGGER_PREFIX:-${request_id%%-*}}"
+instagram_id="fault.before.$(date +%s)"
 
 kubectl get deployment "$BASE_DEPLOYMENT" \
   --namespace "$NAMESPACE" \
   --output json |
-jq --arg name "$FAULT_DEPLOYMENT" --arg prefix "$TRIGGER_PREFIX" '
+jq --arg name "$FAULT_DEPLOYMENT" --arg prefix "$trigger_prefix" '
   del(
     .metadata.annotations,
     .metadata.creationTimestamp,
@@ -175,13 +177,14 @@ probe_output="$(
     --restart=Never \
     --env="FAULT_IP=$fault_ip" \
     --env="REQUEST_ID=$request_id" \
+    --env="INSTAGRAM_ID=$instagram_id" \
     --env="EVENT_ID=$EVENT_ID" \
     --rm \
     --attach \
     --quiet \
     --command -- \
     sh -c '
-      payload="{\"requestId\":\"$REQUEST_ID\",\"instagramId\":\"$REQUEST_ID\"}"
+      payload="{\"requestId\":\"$REQUEST_ID\",\"instagramId\":\"$INSTAGRAM_ID\",\"ageConfirmed\":true,\"agreeInstagramCollection\":true}"
 
       first_code="$(
         curl -sS \
@@ -190,7 +193,7 @@ probe_output="$(
           --write-out "%{http_code}" \
           -H "Content-Type: application/json" \
           --data "$payload" \
-          "http://$FAULT_IP:8080/api/events/$EVENT_ID/entries" \
+          "http://$FAULT_IP:8080/api/event/entries" \
           || true
       )"
 
@@ -212,7 +215,7 @@ probe_output="$(
             --write-out "%{http_code}" \
             -H "Content-Type: application/json" \
             --data "$payload" \
-            "http://event-api.event.svc.cluster.local/api/events/$EVENT_ID/entries" \
+            "http://event-api.event.svc.cluster.local/api/event/entries" \
             || true
         )"
 
