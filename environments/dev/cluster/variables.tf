@@ -25,3 +25,17 @@ variable "node_instance_type" {
   description = "Instance type for development worker nodes"
   default     = "t3.large"
 }
+
+variable "admin_principal_arns" {
+  type        = list(string)
+  description = "IAM role ARNs registered as EKS cluster admins (every teammate's role, so one person's apply never removes another's access)"
+  default = [
+    "arn:aws:iam::132568187261:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_866b3f2ecabfeb15",
+    "arn:aws:iam::132568187261:role/managed/AccountFullAccessRole",
+  ]
+
+  validation {
+    condition     = length(var.admin_principal_arns) > 0
+    error_message = "admin_principal_arns must contain at least one IAM role ARN."
+  }
+}

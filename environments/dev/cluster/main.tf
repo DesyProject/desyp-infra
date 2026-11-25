@@ -73,17 +73,22 @@ resource "aws_ec2_tag" "cluster_security_group_karpenter_discovery" {
   value       = var.cluster_name
 }
 
-# 현재 접속에 사용하는 IAM 역할을 EKS에 등록
+# 실행한 사람 한 명이 아니라 팀원들의 IAM 역할을 모두 관리자로 등록
+# (이전에는 apply한 사람의 역할로 교체되어 다른 팀원의 kubectl 권한이 사라질 수 있었음)
 resource "aws_eks_access_entry" "admin" {
+  for_each = toset(var.admin_principal_arns)
+
   cluster_name  = aws_eks_cluster.main.name
-  principal_arn = data.aws_iam_session_context.current.issuer_arn
+  principal_arn = each.value
   type          = "STANDARD"
 }
 
 # 해당 역할에 Kubernetes 클러스터 관리자 권한 부여
 resource "aws_eks_access_policy_association" "admin" {
+  for_each = aws_eks_access_entry.admin
+
   cluster_name  = aws_eks_cluster.main.name
-  principal_arn = aws_eks_access_entry.admin.principal_arn
+  principal_arn = each.value.principal_arn
   policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
 
   access_scope {
@@ -247,4 +252,15 @@ resource "aws_eks_addon" "default" {
   depends_on = [
     aws_eks_node_group.main,
   ]
+}
+
+# 기존 단일 관리자 등록(SSO AdministratorAccess)을 삭제·재생성 없이 for_each 주소로 이동
+moved {
+  from = aws_eks_access_entry.admin
+  to   = aws_eks_access_entry.admin["arn:aws:iam::132568187261:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_866b3f2ecabfeb15"]
+}
+
+moved {
+  from = aws_eks_access_policy_association.admin
+  to   = aws_eks_access_policy_association.admin["arn:aws:iam::132568187261:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_866b3f2ecabfeb15"]
 }
