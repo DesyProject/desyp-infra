@@ -1,0 +1,135 @@
+# 테스트 수집 경로용 Alloy 설정 (운영용 내구성·버퍼링 구성 아님)
+# - 로그: desyp-test namespace Pod 로그만 Kubernetes API로 수집 → Loki gateway
+# - 트레이스: OTLP(4317/4318) 수신 → batch → Tempo OTLP gRPC
+# - 메트릭: 수집·remote_write 미구성 (기존 Prometheus 사용)
+
+controller:
+  type: deployment
+  replicas: 1
+  nodeSelector:
+    role: general
+
+service:
+  enabled: true
+  type: ClusterIP
+
+# 최소 권한: desyp-test namespace에 Role/RoleBinding만 생성
+rbac:
+  create: true
+  namespaces:
+    - desyp-test
+  rules:
+    - apiGroups: [""]
+      resources: ["pods", "pods/log"]
+      verbs: ["get", "list", "watch"]
+  clusterRules: []
+
+alloy:
+  enableReporting: false
+
+  # 노드 파일 마운트 사용 안 함
+  mounts:
+    varlog: false
+    dockercontainers: false
+
+  securityContext:
+    privileged: false
+    allowPrivilegeEscalation: false
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+  # 컨테이너 포트 및 서비스 포트로 함께 노출
+  extraPorts:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+      protocol: TCP
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+      protocol: TCP
+
+  configMap:
+    create: true
+    content: |-
+      // ---------- Pod 로그 수집 (desyp-test만) ----------
+      discovery.kubernetes "pods" {
+        role = "pod"
+
+        namespaces {
+          own_namespace = false
+          names         = ["desyp-test"]
+        }
+      }
+
+      discovery.relabel "pod_logs" {
+        targets = discovery.kubernetes.pods.targets
+
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+
+        rule {
+          target_label = "cluster"
+          replacement  = "desyp-dev-eks"
+        }
+      }
+
+      loki.source.kubernetes "pod_logs" {
+        targets    = discovery.relabel.pod_logs.output
+        forward_to = [loki.write.default.receiver]
+      }
+
+      loki.write "default" {
+        endpoint {
+          url = "http://loki-gateway.monitoring.svc.cluster.local/loki/api/v1/push"
+        }
+      }
+
+      // ---------- Trace 전달 ----------
+      otelcol.receiver.otlp "default" {
+        grpc {
+          endpoint = "0.0.0.0:4317"
+        }
+
+        http {
+          endpoint = "0.0.0.0:4318"
+        }
+
+        output {
+          traces = [otelcol.processor.batch.default.input]
+        }
+      }
+
+      otelcol.processor.batch "default" {
+        output {
+          traces = [otelcol.exporter.otlp.default.input]
+        }
+      }
+
+      otelcol.exporter.otlp "default" {
+        client {
+          endpoint = "tempo.monitoring.svc.cluster.local:4317"
+
+          tls {
+            insecure = true
+          }
+        }
+      }
