@@ -19,7 +19,7 @@ variable "enable_custom_domain" {
 variable "waf_rate_limit" {
   type        = number
   description = "Maximum requests allowed from one source IP during the WAF five-minute evaluation window"
-  default     = 2000
+  default     = 100000
 
   validation {
     condition     = var.waf_rate_limit >= 100

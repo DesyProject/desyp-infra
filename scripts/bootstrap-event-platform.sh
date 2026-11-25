@@ -14,21 +14,50 @@ GENERATED_VALUES_FILE="${VALUES_FILE:-/tmp/desyp-event-stack-runtime-values.yaml
 EVENT_ID="${EVENT_ID:-event-001}"
 EVENT_START_AT="${EVENT_START_AT:-}"
 EVENT_END_AT="${EVENT_END_AT:-}"
-EVENT_RANDOM_NUMBER="${EVENT_RANDOM_NUMBER:-}"
+EVENT_WINNING_NUMBERS="${EVENT_WINNING_NUMBERS:-}"
 EVENT_ALLOWED_ORIGINS="${EVENT_ALLOWED_ORIGINS:-https://www.desyp.site,https://desyp.site}"
+EVENT_API_IMAGE_TAG="${EVENT_API_IMAGE_TAG:-}"
+WORKER_IMAGE_TAG="${WORKER_IMAGE_TAG:-}"
+
+validate_winning_numbers() {
+  local raw="$1"
+  local number
+  local has_one=false
+  local -a numbers
+  declare -A seen=()
+
+  IFS=',' read -r -a numbers <<< "$raw"
+  (( ${#numbers[@]} == 18 )) || return 1
+
+  for number in "${numbers[@]}"; do
+    [[ "$number" =~ ^[1-9][0-9]*$ ]] || return 1
+    [[ -z "${seen[$number]:-}" ]] || return 1
+    seen["$number"]=1
+    [[ "$number" == "1" ]] && has_one=true
+  done
+
+  [[ "$has_one" == true ]]
+}
 
 if [[ -z "${VALUES_FILE:-}" ]]; then
-  for variable in EVENT_START_AT EVENT_END_AT EVENT_RANDOM_NUMBER EVENT_ALLOWED_ORIGINS; do
+  for variable in EVENT_START_AT EVENT_END_AT EVENT_WINNING_NUMBERS EVENT_ALLOWED_ORIGINS EVENT_API_IMAGE_TAG WORKER_IMAGE_TAG; do
     if [[ -z "${!variable}" ]]; then
       echo "필수 환경 변수가 없습니다: $variable" >&2
       exit 1
     fi
   done
 
-  if [[ ! "$EVENT_RANDOM_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
-    echo "EVENT_RANDOM_NUMBER는 양의 정수여야 합니다." >&2
+  if ! validate_winning_numbers "$EVENT_WINNING_NUMBERS"; then
+    echo "EVENT_WINNING_NUMBERS는 1을 포함한 서로 다른 양의 정수 18개여야 합니다." >&2
     exit 1
   fi
+
+  for image_tag in "$EVENT_API_IMAGE_TAG" "$WORKER_IMAGE_TAG"; do
+    if [[ ! "$image_tag" =~ ^[A-Za-z0-9._-]+$ ]]; then
+      echo "사용할 수 없는 이미지 태그입니다: $image_tag" >&2
+      exit 1
+    fi
+  done
 
   memorydb_host="$(terraform -chdir="$EVENT_DATA_DIR" output -raw memorydb_endpoint)"
   memorydb_port="$(terraform -chdir="$EVENT_DATA_DIR" output -raw memorydb_port)"
@@ -38,6 +67,7 @@ if [[ -z "${VALUES_FILE:-}" ]]; then
   event_id_yaml="$(jq -Rn --arg value "$EVENT_ID" '$value')"
   event_start_at_yaml="$(jq -Rn --arg value "$EVENT_START_AT" '$value')"
   event_end_at_yaml="$(jq -Rn --arg value "$EVENT_END_AT" '$value')"
+  event_winning_numbers_yaml="$(jq -Rn --arg value "$EVENT_WINNING_NUMBERS" '$value')"
   event_allowed_origins_yaml="$(jq -Rn --arg value "$EVENT_ALLOWED_ORIGINS" '$value')"
 
   cat > "$GENERATED_VALUES_FILE" <<YAML
@@ -57,8 +87,18 @@ eventApi:
     eventId: $event_id_yaml
     startAt: $event_start_at_yaml
     endAt: $event_end_at_yaml
-    randomNumber: $EVENT_RANDOM_NUMBER
+    winningNumbers: $event_winning_numbers_yaml
     allowedOrigins: $event_allowed_origins_yaml
+  image:
+    tag: $EVENT_API_IMAGE_TAG
+
+relay:
+  image:
+    tag: $WORKER_IMAGE_TAG
+
+writer:
+  image:
+    tag: $WORKER_IMAGE_TAG
 YAML
 fi
 
