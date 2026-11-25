@@ -217,7 +217,7 @@ terraform_destroy \
 terraform_destroy \
   cluster \
   "$PROJECT_ROOT/environments/dev/cluster" \
-  -var="admin_cidr=$ADMIN_CIDR"
+  -var="admin_cidrs=[\"$ADMIN_CIDR\"]"
 terraform_destroy \
   event-data \
   "$PROJECT_ROOT/environments/dev/event-data"
