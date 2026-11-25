@@ -16,7 +16,7 @@ EVENT_ID="${EVENT_ID:-event-001}"
 EVENT_START_AT="${EVENT_START_AT:-}"
 EVENT_END_AT="${EVENT_END_AT:-}"
 EVENT_RANDOM_NUMBER="${EVENT_RANDOM_NUMBER:-}"
-EVENT_ALLOWED_ORIGINS="${EVENT_ALLOWED_ORIGINS:-}"
+EVENT_ALLOWED_ORIGINS="${EVENT_ALLOWED_ORIGINS:-https://www.desyp.site,https://desyp.site}"
 
 for command in aws docker terraform helm kubectl jq git awk sed; do
   require_command "$command"

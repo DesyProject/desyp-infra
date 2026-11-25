@@ -21,6 +21,9 @@ networkPolicy:
     enabled: true
 
 eventApi:
+  config:
+    allowedOrigins: "https://www.desyp.site,https://desyp.site"
+
   resources:
     requests:
       cpu: 1000m

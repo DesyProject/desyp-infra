@@ -12,7 +12,7 @@ metadata:
     alb.ingress.kubernetes.io/target-type: ip
     alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80}]'
     alb.ingress.kubernetes.io/security-groups: "__ALB_SECURITY_GROUP_ID__"
-    alb.ingress.kubernetes.io/manage-backend-security-group-rules: "false"
+    alb.ingress.kubernetes.io/manage-backend-security-group-rules: "true"
     alb.ingress.kubernetes.io/conditions.event-api: >-
       [{"field":"http-header","httpHeaderConfig":{"httpHeaderName":"X-Desyp-Origin-Verify","values":["__ORIGIN_VERIFY_VALUE__"]}}]
     alb.ingress.kubernetes.io/healthcheck-path: /actuator/health/readiness
