@@ -259,9 +259,19 @@ terraform_destroy \
   "$PROJECT_ROOT/environments/dev/network"
 
 if [[ "$DESTROY_PERSISTENT" == "true" ]]; then
+  ECR_DIR="$PROJECT_ROOT/environments/dev/ecr"
+
+  log "ECR force_delete 활성화"
+
+  terraform -chdir="$ECR_DIR" init -reconfigure -input=false
+  terraform -chdir="$ECR_DIR" apply \
+    -input=false \
+    -auto-approve \
+    -var="force_delete=true"
+
   terraform_destroy \
     ecr \
-    "$PROJECT_ROOT/environments/dev/ecr" \
+    "$ECR_DIR" \
     -var="force_delete=true"
 
   terraform_destroy \
