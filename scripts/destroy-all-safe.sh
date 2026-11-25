@@ -184,6 +184,22 @@ done
 kubectl delete ec2nodeclass event \
   --ignore-not-found
 
+log "모니터링·장애 자동분석 삭제"
+
+# incident-bridge(kubectl 배포) → platform(Helm: kube-prometheus-stack·Loki·Tempo·Alloy,
+# desyp-test namespace, incident-bridge Secret) 순서. 클러스터를 지우기 전에 platform state를 비워야
+# 다음 재구축 때 state와 실제가 어긋나지 않음. Secrets Manager desyp/dev/incident-bridge는 보존.
+kubectl delete \
+  --kustomize "$PROJECT_ROOT/k8s/monitoring/incident-bridge" \
+  --ignore-not-found
+
+terraform_destroy \
+  platform \
+  "$PROJECT_ROOT/environments/dev/platform"
+
+kubectl delete namespace monitoring \
+  --ignore-not-found
+
 log "Kubernetes Add-on 삭제"
 
 helm uninstall keda \

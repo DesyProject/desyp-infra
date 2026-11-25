@@ -287,6 +287,19 @@ log "CloudFront 외부 요청 경로 구성"
 EXPECTED_CONTEXT="$EXPECTED_CONTEXT" \
 bash "$PROJECT_ROOT/scripts/bootstrap-edge.sh"
 
+log "모니터링·장애 자동분석 설치"
+
+# 사전 조건: Secrets Manager desyp/dev/incident-bridge (Slack 봇 토큰, Claude 예약 작업 Fire URL·토큰)
+terraform_apply_root \
+  platform \
+  "$PROJECT_ROOT/environments/dev/platform"
+
+kubectl apply --filename "$PROJECT_ROOT/k8s/desyp-test/"
+kubectl apply --kustomize "$PROJECT_ROOT/k8s/monitoring/incident-bridge"
+kubectl rollout status deployment/incident-bridge \
+  --namespace monitoring \
+  --timeout=180s
+
 log "최종 검증"
 
 kubectl get nodes -o wide
