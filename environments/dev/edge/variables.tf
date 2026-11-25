@@ -6,20 +6,20 @@ variable "alb_dns_name" {
 
 variable "custom_domain_name" {
   type        = string
-  description = "Delegated custom domain, for example event.desyp.site"
+  description = "Optional compatibility check; the authoritative domain and certificate come from the dev/dns Terraform state"
   default     = ""
 }
 
 variable "enable_custom_domain" {
   type        = bool
-  description = "Attach the delegated custom domain and ACM certificate to CloudFront"
+  description = "Attach the externally managed custom domain and ACM certificate to CloudFront"
   default     = false
 }
 
 variable "waf_rate_limit" {
   type        = number
   description = "Maximum requests allowed from one source IP during the WAF five-minute evaluation window"
-  default     = 2000
+  default     = 100000
 
   validation {
     condition     = var.waf_rate_limit >= 100

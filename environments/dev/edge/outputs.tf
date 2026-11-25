@@ -29,7 +29,12 @@ output "waf_web_acl_arn" {
   value       = aws_wafv2_web_acl.edge.arn
 }
 
-output "custom_domain_name_servers" {
-  description = "Add these NS values to the parent desyp.site hosted zone before enabling the custom domain"
-  value       = try(aws_route53_zone.custom[0].name_servers, [])
+output "custom_domain_name" {
+  description = "Custom domain loaded from the persistent dev/dns Terraform state"
+  value       = try(data.terraform_remote_state.dns[0].outputs.custom_domain_name, null)
+}
+
+output "custom_domain_cname_target" {
+  description = "CloudFront domain to register as the event-api CNAME in Gabia"
+  value       = try(aws_cloudfront_distribution.edge[0].domain_name, null)
 }

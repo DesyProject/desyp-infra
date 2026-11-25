@@ -62,8 +62,8 @@ spec:
               value: {{ .Values.eventApi.config.startAt | quote }}
             - name: EVENT_END_AT
               value: {{ .Values.eventApi.config.endAt | quote }}
-            - name: EVENT_RANDOM_NUMBER
-              value: {{ .Values.eventApi.config.randomNumber | quote }}
+            - name: EVENT_WINNING_NUMBERS
+              value: {{ .Values.eventApi.config.winningNumbers | quote }}
             - name: EVENT_ALLOWED_ORIGINS
               value: {{ .Values.eventApi.config.allowedOrigins | quote }}
             - name: FAULT_INJECTION_ENABLED

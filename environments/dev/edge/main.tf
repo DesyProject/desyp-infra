@@ -8,9 +8,20 @@ data "terraform_remote_state" "network" {
   }
 }
 
+data "terraform_remote_state" "dns" {
+  count   = var.enable_custom_domain ? 1 : 0
+  backend = "s3"
 
-data "aws_eks_cluster" "event" {
-  name = "desyp-dev-eks"
+  config = {
+    bucket = "desyp-tfstate-132568187261"
+    key    = "dev/dns/terraform.tfstate"
+    region = "ap-northeast-2"
+  }
+}
+
+locals {
+  custom_domain_name = var.enable_custom_domain ? data.terraform_remote_state.dns[0].outputs.custom_domain_name : ""
+  certificate_arn    = var.enable_custom_domain ? data.terraform_remote_state.dns[0].outputs.certificate_arn : ""
 }
 
 data "aws_ec2_managed_prefix_list" "cloudfront_origin" {
@@ -50,77 +61,12 @@ resource "aws_vpc_security_group_ingress_rule" "cloudfront_http" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "event_api" {
-  security_group_id            = aws_security_group.edge_alb.id
-  description                  = "Event API Pod targets"
-  referenced_security_group_id = data.aws_eks_cluster.event.vpc_config[0].cluster_security_group_id
-  ip_protocol                  = "tcp"
-  from_port                    = 8080
-  to_port                      = 8080
-}
-
-
-resource "aws_vpc_security_group_ingress_rule" "edge_alb_to_event_api" {
-  security_group_id            = data.aws_eks_cluster.event.vpc_config[0].cluster_security_group_id
-  description                  = "Event API traffic from edge ALB"
-  referenced_security_group_id = aws_security_group.edge_alb.id
-  ip_protocol                  = "tcp"
-  from_port                    = 8080
-  to_port                      = 8080
-}
-
-resource "aws_route53_zone" "custom" {
-  count = var.custom_domain_name == "" ? 0 : 1
-
-  name = var.custom_domain_name
-}
-
-resource "aws_acm_certificate" "custom" {
-  count    = var.enable_custom_domain ? 1 : 0
-  provider = aws.us_east_1
-
-  domain_name       = var.custom_domain_name
-  validation_method = "DNS"
-
-  lifecycle {
-    create_before_destroy = true
-
-    precondition {
-      condition     = var.custom_domain_name != ""
-      error_message = "custom_domain_name must be set when enable_custom_domain is true."
-    }
-  }
-}
-
-locals {
-  certificate_validation_options = var.enable_custom_domain ? {
-    for option in aws_acm_certificate.custom[0].domain_validation_options :
-    option.domain_name => {
-      name   = option.resource_record_name
-      record = option.resource_record_value
-      type   = option.resource_record_type
-    }
-  } : {}
-}
-
-resource "aws_route53_record" "certificate_validation" {
-  for_each = local.certificate_validation_options
-
-  zone_id = aws_route53_zone.custom[0].zone_id
-  name    = each.value.name
-  type    = each.value.type
-  records = [each.value.record]
-  ttl     = 60
-}
-
-resource "aws_acm_certificate_validation" "custom" {
-  count    = var.enable_custom_domain ? 1 : 0
-  provider = aws.us_east_1
-
-  certificate_arn = aws_acm_certificate.custom[0].arn
-  validation_record_fqdns = [
-    for record in aws_route53_record.certificate_validation :
-    record.fqdn
-  ]
+  security_group_id = aws_security_group.edge_alb.id
+  description       = "Event API Pod targets"
+  cidr_ipv4         = data.terraform_remote_state.network.outputs.vpc_cidr_block
+  ip_protocol       = "tcp"
+  from_port         = 8080
+  to_port           = 8080
 }
 
 resource "aws_wafv2_web_acl" "edge" {
@@ -214,7 +160,7 @@ resource "aws_cloudfront_distribution" "edge" {
   is_ipv6_enabled = true
   comment         = "DesyP Event API edge"
   price_class     = "PriceClass_200"
-  aliases         = var.enable_custom_domain ? [var.custom_domain_name] : []
+  aliases         = var.enable_custom_domain ? [local.custom_domain_name] : []
   web_acl_id      = aws_wafv2_web_acl.edge.arn
 
   origin {
@@ -252,46 +198,23 @@ resource "aws_cloudfront_distribution" "edge" {
 
   viewer_certificate {
     cloudfront_default_certificate = !var.enable_custom_domain
-    acm_certificate_arn = var.enable_custom_domain ? (
-      aws_acm_certificate_validation.custom[0].certificate_arn
-    ) : null
-    ssl_support_method       = var.enable_custom_domain ? "sni-only" : null
-    minimum_protocol_version = var.enable_custom_domain ? "TLSv1.2_2021" : null
+    acm_certificate_arn            = var.enable_custom_domain ? local.certificate_arn : null
+    ssl_support_method             = var.enable_custom_domain ? "sni-only" : null
+    minimum_protocol_version       = var.enable_custom_domain ? "TLSv1.2_2021" : null
   }
 
   lifecycle {
     precondition {
-      condition     = !var.enable_custom_domain || var.custom_domain_name != ""
-      error_message = "custom_domain_name must be set when enable_custom_domain is true."
+      condition = !var.enable_custom_domain || (
+        local.custom_domain_name != "" && local.certificate_arn != ""
+      )
+      error_message = "Apply the dev/dns stack and validate its ACM certificate before enabling the custom domain."
+    }
+
+    precondition {
+      condition     = !var.enable_custom_domain || var.custom_domain_name == "" || var.custom_domain_name == local.custom_domain_name
+      error_message = "custom_domain_name must match the domain stored in the dev/dns Terraform state."
     }
   }
 
-}
-
-resource "aws_route53_record" "custom_ipv4" {
-  count = var.enable_custom_domain && var.alb_dns_name != "" ? 1 : 0
-
-  zone_id = aws_route53_zone.custom[0].zone_id
-  name    = var.custom_domain_name
-  type    = "A"
-
-  alias {
-    name                   = aws_cloudfront_distribution.edge[0].domain_name
-    zone_id                = aws_cloudfront_distribution.edge[0].hosted_zone_id
-    evaluate_target_health = false
-  }
-}
-
-resource "aws_route53_record" "custom_ipv6" {
-  count = var.enable_custom_domain && var.alb_dns_name != "" ? 1 : 0
-
-  zone_id = aws_route53_zone.custom[0].zone_id
-  name    = var.custom_domain_name
-  type    = "AAAA"
-
-  alias {
-    name                   = aws_cloudfront_distribution.edge[0].domain_name
-    zone_id                = aws_cloudfront_distribution.edge[0].hosted_zone_id
-    evaluate_target_health = false
-  }
 }

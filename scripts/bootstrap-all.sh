@@ -15,8 +15,28 @@ GENERATED_VALUES="${GENERATED_VALUES:-/tmp/desyp-event-stack-values.yaml}"
 EVENT_ID="${EVENT_ID:-event-001}"
 EVENT_START_AT="${EVENT_START_AT:-}"
 EVENT_END_AT="${EVENT_END_AT:-}"
-EVENT_RANDOM_NUMBER="${EVENT_RANDOM_NUMBER:-}"
-EVENT_ALLOWED_ORIGINS="${EVENT_ALLOWED_ORIGINS:-}"
+EVENT_WINNING_NUMBERS="${EVENT_WINNING_NUMBERS:-}"
+EVENT_ALLOWED_ORIGINS="${EVENT_ALLOWED_ORIGINS:-https://www.desyp.site,https://desyp.site}"
+
+validate_winning_numbers() {
+  local raw="$1"
+  local number
+  local has_one=false
+  local -a numbers
+  declare -A seen=()
+
+  IFS=',' read -r -a numbers <<< "$raw"
+  (( ${#numbers[@]} == 18 )) || return 1
+
+  for number in "${numbers[@]}"; do
+    [[ "$number" =~ ^[1-9][0-9]*$ ]] || return 1
+    [[ -z "${seen[$number]:-}" ]] || return 1
+    seen["$number"]=1
+    [[ "$number" == "1" ]] && has_one=true
+  done
+
+  [[ "$has_one" == true ]]
+}
 
 for command in aws docker terraform helm kubectl jq git awk sed; do
   require_command "$command"
@@ -34,12 +54,12 @@ done
 [[ -d "$WORKER_ROOT/.git" ]] || die "Relay·Writer Git 저장소가 없습니다: $WORKER_ROOT"
 [[ -d "$EVENT_API_ROOT/.git" ]] || die "Event API Git 저장소가 없습니다: $EVENT_API_ROOT"
 
-for variable in EVENT_START_AT EVENT_END_AT EVENT_RANDOM_NUMBER EVENT_ALLOWED_ORIGINS; do
+for variable in EVENT_START_AT EVENT_END_AT EVENT_WINNING_NUMBERS EVENT_ALLOWED_ORIGINS; do
   [[ -n "${!variable}" ]] || die "필수 환경 변수가 없습니다: $variable"
 done
 
-[[ "$EVENT_RANDOM_NUMBER" =~ ^[1-9][0-9]*$ ]] || \
-  die "EVENT_RANDOM_NUMBER는 양의 정수여야 합니다."
+validate_winning_numbers "$EVENT_WINNING_NUMBERS" || \
+  die "EVENT_WINNING_NUMBERS는 1을 포함한 서로 다른 양의 정수 18개여야 합니다."
 
 resolve_image_tag() {
   local repository="$1"
@@ -234,6 +254,7 @@ dynamodb_table_name="$(terraform -chdir="$EVENT_DATA_DIR" output -raw dynamodb_t
 event_id_yaml="$(jq -Rn --arg value "$EVENT_ID" '$value')"
 event_start_at_yaml="$(jq -Rn --arg value "$EVENT_START_AT" '$value')"
 event_end_at_yaml="$(jq -Rn --arg value "$EVENT_END_AT" '$value')"
+event_winning_numbers_yaml="$(jq -Rn --arg value "$EVENT_WINNING_NUMBERS" '$value')"
 event_allowed_origins_yaml="$(jq -Rn --arg value "$EVENT_ALLOWED_ORIGINS" '$value')"
 
 cat > "$GENERATED_VALUES" <<YAML
@@ -256,7 +277,7 @@ eventApi:
     eventId: $event_id_yaml
     startAt: $event_start_at_yaml
     endAt: $event_end_at_yaml
-    randomNumber: $EVENT_RANDOM_NUMBER
+    winningNumbers: $event_winning_numbers_yaml
     allowedOrigins: $event_allowed_origins_yaml
   image:
     repository: $registry/desyp-dev-event-api
