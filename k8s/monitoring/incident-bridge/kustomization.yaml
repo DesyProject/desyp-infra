@@ -1,0 +1,41 @@
+# DesyP incident-bridge (합성 장애 → Slack 알림 · 증거 수집 · Claude 예약 작업 호출)
+# 적용: kubectl apply -k infra/k8s/monitoring/incident-bridge
+# 사전 조건: monitoring namespace에 Secret incident-bridge-secrets (README 참고, Git에 넣지 않음)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: monitoring
+
+resources:
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+
+# 코드·대상 매핑이 바뀌면 ConfigMap 이름 해시가 바뀌어 Deployment가 자동으로 재시작됨
+configMapGenerator:
+  - name: incident-bridge-code
+    files:
+      - bridge.py
+      - targets.json
+  - name: incident-bridge-config
+    literals:
+      - SLACK_CHANNEL_ID=C0CLMTNQVD3
+      - ALLOWED_ALERTNAMES=DesypSyntheticHigh5xxRate
+      - PROMETHEUS_URL=http://monitoring-kube-prometheus-prometheus.monitoring.svc.cluster.local:9090
+      - LOKI_URL=http://loki-gateway.monitoring.svc.cluster.local
+      - TEMPO_URL=http://tempo.monitoring.svc.cluster.local:3200
+      - MAX_CLAUDE_FIRES_PER_HOUR=6
+      - ANALYSIS_WAIT_MINUTES=20
+      - REQUIRE_PROMETHEUS_VERIFY=true
+
+# 표준 라이브러리만 쓰므로 이미지 빌드 없이 공식 Python slim 이미지를 digest로 고정해 사용
+# python:3.13-slim (3.13.18-slim-trixie, 2026-11-24 빌드) multi-arch index digest
+images:
+  - name: python-runtime
+    newName: public.ecr.aws/docker/library/python
+    digest: sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: incident-bridge
+      app.kubernetes.io/part-of: desyp-incident-automation
+    includeSelectors: false

@@ -1,0 +1,13 @@
+{
+  "desyp-test/desyp-observability-test": {
+    "description": "합성 관측 테스트 앱 (실제 서비스 아님)",
+    "synthetic": true,
+    "namespace": "desyp-test",
+    "alertnames": ["DesypSyntheticHigh5xxRate"],
+    "prom_selector": "namespace=\"desyp-test\", service=\"desyp-observability-test\"",
+    "functional_uri_regex": "/|/error",
+    "loki_selector": "{namespace=\"desyp-test\", container=\"app\"}",
+    "loki_error_filter": "| json | level=\"ERROR\"",
+    "tempo_service_name": "desyp-observability-test"
+  }
+}
