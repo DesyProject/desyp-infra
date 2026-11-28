@@ -1,0 +1,38 @@
+# incident-bridge가 장애 시점의 Kubernetes 증거를 읽는 최소 권한 (event namespace, 읽기 전용)
+# - events: liveness/startup 실패, OOM, FailedScheduling, BackOff, 배포(롤링) 기록 → 원인 확정
+#   (EKS는 이벤트를 60분만 보관하므로 경보 순간에 수집기가 가져와야 함)
+# - pods get/list: 컨테이너 마지막 종료 상태(reason·exitCode·시각)·probe 설정
+# - pods/log get: 재시작한 컨테이너의 직전 로그 마지막 줄 (Alloy는 오류 줄만 수집하므로 종료 직전 맥락 보완)
+# 쓰기·삭제·exec 권한 없음. 다른 namespace 권한 없음.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: incident-bridge-reader
+  namespace: event
+rules:
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: incident-bridge-reader
+  namespace: event
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: incident-bridge-reader
+subjects:
+  - kind: ServiceAccount
+    name: incident-bridge
+    namespace: monitoring

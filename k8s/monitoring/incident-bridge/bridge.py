@@ -20,6 +20,7 @@ import logging
 import os
 import queue
 import re
+import ssl
 import sys
 import threading
 import time
@@ -30,7 +31,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KST = timezone(timedelta(hours=9))
-BRIDGE_VERSION = "0.2.1"
+BRIDGE_VERSION = "0.3.0"
 
 # ---------------------------------------------------------------- 설정
 
@@ -61,6 +62,12 @@ CFG = {
     "require_prom_verify": env("REQUIRE_PROMETHEUS_VERIFY", "true").lower() == "true",
     "resolved_post_attempts": int(env("RESOLVED_POST_ATTEMPTS", "15")),
     "group_window_minutes": float(env("GROUP_WINDOW_MINUTES", "30")),
+    # Kubernetes API (event namespace 읽기 전용 Role). 토큰이 없으면 이 수집만 건너뜀
+    "k8s_api": env("K8S_API_URL", "https://kubernetes.default.svc"),
+    "k8s_token_file": env("K8S_TOKEN_FILE", "/var/run/secrets/kubernetes.io/serviceaccount/token"),
+    "k8s_ca_file": env("K8S_CA_FILE", "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"),
+    "k8s_namespaces": [n.strip() for n in env("K8S_EVIDENCE_NAMESPACES", "event").split(",") if n.strip()],
+    "prev_log_lines": int(env("PREVIOUS_LOG_LINES", "40")),
 }
 
 logging.basicConfig(stream=sys.stdout, level=logging.INFO, format="%(message)s")
@@ -588,6 +595,250 @@ def normalize_message(msg):
     return t
 
 
+# ---------------------------------------------------------------- Kubernetes API (읽기 전용)
+
+_K8S_CTX = None
+
+
+def k8s_get(path, params=None, raw=False):
+    """Kubernetes API GET. 토큰·CA는 Pod에 마운트된 ServiceAccount 것을 사용."""
+    global _K8S_CTX
+    with open(CFG["k8s_token_file"], encoding="utf-8") as f:
+        token = f.read().strip()
+    if _K8S_CTX is None:
+        _K8S_CTX = ssl.create_default_context(cafile=CFG["k8s_ca_file"]) if os.path.exists(CFG["k8s_ca_file"]) \
+            else ssl.create_default_context()
+    url = CFG["k8s_api"] + path
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=CFG["http_timeout"], context=_K8S_CTX) as r:
+            body = r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        raise HttpError(e.code, e.read().decode("utf-8", "replace") if e.fp else "") from None
+    return body if raw else json.loads(body)
+
+
+def _event_time(e):
+    for k in ("lastTimestamp", "eventTime", "firstTimestamp"):
+        t = parse_ts(e.get(k) or "")
+        if t:
+            return t
+    return parse_ts((e.get("metadata") or {}).get("creationTimestamp") or "")
+
+
+def _probe_summary(p):
+    if not p:
+        return None
+    how = "httpGet " + str((p.get("httpGet") or {}).get("path")) if p.get("httpGet") else \
+        ("tcpSocket" if p.get("tcpSocket") else ("exec" if p.get("exec") else "grpc" if p.get("grpc") else "?"))
+    return {"how": how, "period_s": p.get("periodSeconds", 10), "timeout_s": p.get("timeoutSeconds", 1),
+            "failure_threshold": p.get("failureThreshold", 3), "initial_delay_s": p.get("initialDelaySeconds", 0)}
+
+
+def collect_k8s_evidence(inc, ev, ns, start):
+    """경보 순간의 Events·Pod 상태·직전 로그. EKS는 Events를 60분만 보관하므로 지금 가져와야 한다."""
+    if ns not in CFG["k8s_namespaces"]:
+        return
+    if not os.path.exists(CFG["k8s_token_file"]):
+        inc.gaps.append("Kubernetes API 토큰 없음 → Events·Pod 상태·직전 로그 수집 생략")
+        return
+    lb = inc.labels
+    tgt = inc.target or {}
+    dep = lb.get("deployment") or tgt.get("deployment")
+    k8s = {"events_ok": False}
+    # ---- Pod 상태 (대상 Pod 또는 대상 Deployment의 Pod)
+    pods = []
+    try:
+        if lb.get("pod"):
+            pods = [k8s_get(f"/api/v1/namespaces/{ns}/pods/{lb['pod']}")]
+        elif dep:
+            pods = k8s_get(f"/api/v1/namespaces/{ns}/pods",
+                           {"labelSelector": f"app.kubernetes.io/name={dep}"}).get("items", [])
+        else:
+            pods = k8s_get(f"/api/v1/namespaces/{ns}/pods").get("items", [])
+    except HttpError as e:
+        inc.gaps.append(f"Pod 조회 실패(Kubernetes API http_{e.status})")
+    except Exception as e:  # noqa: BLE001
+        inc.gaps.append(f"Pod 조회 실패(Kubernetes API {type(e).__name__})")
+    pod_states = []
+    for p in pods[:30]:
+        md, st, sp = p.get("metadata", {}), p.get("status", {}), p.get("spec", {})
+        probes = {c.get("name"): {"liveness": _probe_summary(c.get("livenessProbe")),
+                                  "readiness": _probe_summary(c.get("readinessProbe")),
+                                  "startup": _probe_summary(c.get("startupProbe"))} for c in sp.get("containers", [])}
+        for cs in st.get("containerStatuses", []) or []:
+            last = (cs.get("lastState") or {}).get("terminated") or {}
+            wait = (cs.get("state") or {}).get("waiting") or {}
+            interesting = cs.get("restartCount", 0) > 0 or wait or not cs.get("ready") or lb.get("pod") == md.get("name")
+            if not interesting:
+                continue
+            pod_states.append(redact_obj({
+                "pod": md.get("name"), "container": cs.get("name"), "phase": st.get("phase"),
+                "ready": cs.get("ready"), "restarts": cs.get("restartCount", 0),
+                "waiting_reason": wait.get("reason"), "waiting_message": wait.get("message"),
+                "last_terminated": {"reason": last.get("reason"), "exit_code": last.get("exitCode"),
+                                    "signal": last.get("signal"), "started_at": last.get("startedAt"),
+                                    "finished_at": last.get("finishedAt"), "message": last.get("message")} if last else None,
+                "probes": probes.get(cs.get("name")), "node": sp.get("nodeName"),
+            }, 300))
+        if st.get("phase") == "Pending" and not st.get("containerStatuses"):
+            conds = [c for c in st.get("conditions", []) or [] if c.get("status") == "False"]
+            pod_states.append(redact_obj({"pod": md.get("name"), "phase": "Pending",
+                                          "conditions": [{"type": c.get("type"), "reason": c.get("reason"),
+                                                          "message": c.get("message")} for c in conds]}, 400))
+    if pod_states:
+        k8s["pod_states"] = pod_states[:10]
+    # ---- Events (경보 10분 전부터)
+    names = {p.get("metadata", {}).get("name") for p in pods}
+    if dep:
+        names.add(dep)
+    try:
+        items = k8s_get(f"/api/v1/namespaces/{ns}/events").get("items", [])
+        k8s["events_ok"] = True
+        since = start - timedelta(minutes=10)
+        evs = []
+        for e in items:
+            t = _event_time(e)
+            io = e.get("involvedObject") or {}
+            nm = io.get("name") or ""
+            related = (not names) or nm in names or any(nm.startswith(f"{d}-") for d in [dep] if d)
+            if not related or (t and t < since):
+                continue
+            evs.append({"time": iso(t), "type": e.get("type"), "reason": e.get("reason"),
+                        "object": f"{io.get('kind')}/{nm}", "count": e.get("count") or 1,
+                        "source": (e.get("source") or {}).get("component") or e.get("reportingComponent"),
+                        "message": redact(e.get("message"), 300)})
+        evs.sort(key=lambda x: x["time"] or "", reverse=True)
+        k8s["events"] = evs[:40]
+    except HttpError as e:
+        inc.gaps.append(f"Events 조회 실패(Kubernetes API http_{e.status})")
+    except Exception as e:  # noqa: BLE001
+        inc.gaps.append(f"Events 조회 실패(Kubernetes API {type(e).__name__})")
+    # ---- 직전 로그 (재시작한 컨테이너, 최대 3개)
+    prev = []
+    for ps in [x for x in pod_states if x.get("restarts")][:3]:
+        try:
+            txt = k8s_get(f"/api/v1/namespaces/{ns}/pods/{ps['pod']}/log",
+                          {"container": ps["container"], "previous": "true", "tailLines": str(CFG["prev_log_lines"]),
+                           "timestamps": "true"}, raw=True)
+            lines = [redact(l, 300) for l in txt.splitlines() if l.strip()]
+            prev.append({"pod": ps["pod"], "container": ps["container"], "last_lines": lines[-CFG["prev_log_lines"]:]})
+        except HttpError as e:
+            prev.append({"pod": ps["pod"], "container": ps["container"], "error": f"http_{e.status}"})
+        except Exception as e:  # noqa: BLE001
+            prev.append({"pod": ps["pod"], "container": ps["container"], "error": type(e).__name__})
+    if prev:
+        k8s["previous_logs"] = prev
+    ev["k8s"] = k8s
+
+
+# ---------------------------------------------------------------- 규칙 판정 (원인 확정용)
+# 근거: 종료 코드·사유(Kubernetes·GKE 문서), probe 실패 Events(kubelet), FailedScheduling 문구,
+#       ALB 5xx 구분(AWS 문서), Lettuce 타임아웃(AWS re:Post). 확정 = 단일 증거로 원인이 정해지는 경우
+
+def diagnose(inc, ev):
+    out = []
+
+    def add(finding, confidence, basis, category):
+        out.append({"category": category, "finding": finding, "confidence": confidence, "basis": basis})
+    k8s = ev.get("k8s") or {}
+    events = k8s.get("events") or []
+    pods = k8s.get("pod_states") or []
+    cstates = ev.get("container_states") or []
+
+    def ev_match(pod, *keys):
+        return [e for e in events if (not pod or e["object"].endswith("/" + pod))
+                and any(k.lower() in ((e.get("reason") or "") + " " + (e.get("message") or "")).lower() for k in keys)]
+
+    # 컨테이너 종료 정보: Pod 상태(API) 우선, 없으면 kube-state-metrics
+    terms = []
+    for ps in pods:
+        lt = ps.get("last_terminated")
+        if lt:
+            terms.append((ps["pod"], ps.get("container"), lt.get("reason"), lt.get("exit_code"), lt.get("finished_at")))
+    if not terms:
+        for c in cstates:
+            if c.get("last_terminated_exit_code") is not None or c.get("last_terminated_reason"):
+                terms.append((c["pod"], c.get("container"), c.get("last_terminated_reason"),
+                              c.get("last_terminated_exit_code"), c.get("last_terminated_at")))
+    rollout = [e for e in events if e.get("reason") in ("ScalingReplicaSet", "SuccessfulDelete", "SuccessfulCreate")]
+    for pod, cont, reason, code, at in terms:
+        live = ev_match(pod, "liveness probe failed", "failed liveness probe")
+        start_f = ev_match(pod, "startup probe failed", "failed startup probe")
+        oom_ev = ev_match(pod, "oomkill")
+        who = f"{pod}/{cont} (종료 {at or '?'}, reason={reason}, exit={code})"
+        if reason == "OOMKilled" or oom_ev:
+            add(f"메모리 초과로 커널이 강제 종료(OOMKilled): {who}", "확정",
+                "Last State reason=OOMKilled(또는 OOMKilling 이벤트). exit 137만으로는 유예 시간 초과 강제 종료와 구분 불가", "pod_restart")
+        elif live:
+            add(f"liveness probe 실패로 kubelet이 재시작: {who}", "확정",
+                "Events: " + "; ".join(f"{e['reason']} {e['message']}" for e in live[:2]), "pod_restart")
+        elif start_f:
+            add(f"startup probe 실패로 kubelet이 재시작(기동이 제한 시간 안에 안 끝남): {who}", "확정",
+                "Events: " + "; ".join(f"{e['reason']} {e['message']}" for e in start_f[:2]), "pod_restart")
+        elif code in (143, 137) and k8s.get("events_ok"):
+            rs = pod.rsplit("-", 1)[0]
+            pod_rollout = [e for e in rollout if pod in (e.get("message") or "") or e["object"].endswith("/" + pod)
+                           or (e.get("reason") == "ScalingReplicaSet" and f"Scaled down replica set {rs}" in (e.get("message") or ""))]
+            if pod_rollout:
+                add(f"배포(롤링 업데이트)·스케일 조정 중 종료: {who}", "높음",
+                    "Events: " + "; ".join(f"{e['reason']} {e['message']}" for e in pod_rollout[:2]), "pod_restart")
+            else:
+                add(f"외부 종료 요청(SIGTERM{'·강제 종료' if code == 137 else ''})으로 종료 — kubelet probe·OOM·배포 기록 없음: {who}",
+                    "높음", "종료 코드 " + str(code) + ", 수집 구간 Events에 probe 실패·OOM·배포 기록이 없음. "
+                    "kubectl로 프로세스를 직접 종료했거나 노드 정리·외부 신호일 가능성. 같은 Pod 이름이 유지되면 노드 축출이 아님", "pod_restart")
+        elif code not in (None, 0, 137, 143):
+            lines = []
+            for pl in k8s.get("previous_logs") or []:
+                if pl.get("pod") == pod:
+                    lines = [l for l in pl.get("last_lines") or [] if re.search(r"Exception|Error|FATAL|Caused by", l)]
+            add(f"애플리케이션이 오류로 스스로 종료(exit {code}): {who}", "높음" if lines else "중간",
+                ("직전 로그: " + " | ".join(lines[-3:])) if lines else "직전 로그에 예외 줄 없음", "pod_restart")
+    for ps in pods:
+        w = ps.get("waiting_reason")
+        if w in ("ImagePullBackOff", "ErrImagePull", "InvalidImageName"):
+            add(f"이미지를 받지 못함({w}): {ps['pod']}", "확정", ps.get("waiting_message") or w, "pod_start")
+        elif w == "CrashLoopBackOff":
+            add(f"반복 크래시로 재시작 대기 중(CrashLoopBackOff): {ps['pod']}", "확정",
+                "원인은 위 종료 판정·직전 로그 참고", "pod_start")
+        elif w == "CreateContainerConfigError":
+            add(f"컨테이너 설정 오류(Secret·ConfigMap 누락 등): {ps['pod']}", "확정", ps.get("waiting_message") or w, "pod_start")
+    sched = [e for e in events if e.get("reason") == "FailedScheduling"]
+    if sched:
+        msg = sched[0].get("message") or ""
+        kinds = [k for k, pat in (("CPU 부족", "Insufficient cpu"), ("메모리 부족", "Insufficient memory"),
+                                  ("노드당 Pod 수 한도", "Too many pods"), ("노드 선택 조건 불일치", "node affinity/selector"),
+                                  ("taint 허용 안 됨", "untolerated taint"), ("볼륨 문제", "volume")) if pat.lower() in msg.lower()]
+        add("Pod 배치 실패: " + (", ".join(kinds) or "사유는 메시지 참고"), "확정", msg, "scheduling")
+    nominated = [e for e in events if e.get("source") == "karpenter" or "nodeclaim" in (e.get("message") or "").lower()]
+    if nominated and sched:
+        add("Karpenter가 노드를 붙이는 중이거나 실패", "중간",
+            "; ".join(f"{e['reason']} {e['message']}" for e in nominated[:2]), "scheduling")
+    if any(e.get("reason") == "Evicted" for e in events):
+        e = next(e for e in events if e.get("reason") == "Evicted")
+        add("노드 자원 압박으로 Pod 축출(Evicted)", "확정", e.get("message") or "", "node")
+    groups = (ev.get("logs") or {}).get("error_groups") or []
+    gtext = " ".join(str(g.get("message")) for g in groups)
+    if re.search(r"RedisCommandTimeoutException|Command timed out", gtext):
+        add("MemoryDB(Redis) 명령 타임아웃", "높음",
+            "오류 로그에 RedisCommandTimeoutException. MemoryDB EngineCPU가 낮으면 클라이언트 쪽(단일 연결 포화·네트워크), "
+            "높으면 서버 과부하 → 대시보드 'MemoryDB 엔진 CPU' 확인", "dependency")
+    elif re.search(r"RedisConnectionException|Unable to connect|Connection refused", gtext):
+        add("MemoryDB(Redis) 연결 실패", "높음", "오류 로그에 Redis 연결 실패", "dependency")
+    if re.search(r"(?i)(sqs|amazon\.awssdk\.services\.sqs)", gtext):
+        add("SQS 호출 오류", "중간", "오류 로그에 SQS 관련 예외 → 대시보드 SQS·DLQ 확인", "dependency")
+    if re.search(r"(?i)(ProvisionedThroughputExceeded|ThrottlingException|dynamodb)", gtext):
+        add("DynamoDB 호출 오류·스로틀", "중간", "오류 로그에 DynamoDB 관련 예외 → 대시보드 DynamoDB 스로틀 확인", "dependency")
+    m = ev.get("metrics") or {}
+    er = m.get("error_ratio_now_2m")
+    if isinstance(er, (int, float)) and er > 0.01 and not groups:
+        add("5xx가 나는데 앱 오류 로그가 없음 → 앱 바깥(ALB 대상 연결·타임아웃) 가능성", "낮음",
+            "ALB 502=대상 연결 끊김, 503=정상 대상 없음, 504=대상 응답 시간 초과. 대시보드 'ALB 요청·5xx'의 ELB 5xx와 대상 5xx 구분 확인", "edge")
+    return out
+
+
 EXIT_CODE_MEANING = {
     0: "정상 종료(프로세스가 스스로 끝남)",
     1: "애플리케이션 오류로 종료",
@@ -747,6 +998,7 @@ def collect_evidence(inc):
             inc.gaps.append(f"Deployment 상태 조회 실패: {type(e).__name__}")
     if ns:
         collect_container_states(inc, ev, ns, end)
+        collect_k8s_evidence(inc, ev, ns, inc.t.get("pending") or inc.starts_at or end)
     # 같은 시각에 함께 울리는 장애 경보 (원인 범위를 좁히는 데 사용)
     try:
         res = prom_query('ALERTS{alertstate="firing", desyp_incident="true"}', end)
@@ -797,6 +1049,7 @@ def collect_evidence(inc):
     except Exception as e:  # noqa: BLE001
         inc.gaps.append(f"오류 로그 조회 실패(Loki): {type(e).__name__}")
 
+    ev["diagnosis"] = diagnose(inc, ev)
     # ---- 트레이스
     if not tgt.get("tempo_service_name"):
         ev["traces"]["status"] = "트레이스 미수집 서비스"
@@ -877,7 +1130,13 @@ def build_fire_text(inc):
     # 65,536자 제한: 로그 샘플·span부터 줄인다
     while len(text) > 60000:
         ev = payload.get("evidence") or {}
-        if ev.get("logs", {}).get("samples_newest_first"):
+        k8s = ev.get("k8s") or {}
+        if any(len(pl.get("last_lines") or []) > 10 for pl in k8s.get("previous_logs") or []):
+            for pl in k8s["previous_logs"]:
+                pl["last_lines"] = (pl.get("last_lines") or [])[-10:]
+        elif len(k8s.get("events") or []) > 10:
+            k8s["events"] = k8s["events"][:10]
+        elif ev.get("logs", {}).get("samples_newest_first"):
             ev["logs"]["samples_newest_first"] = ev["logs"]["samples_newest_first"][:-1]
         elif ev.get("traces", {}).get("example_trace_spans"):
             ev["traces"]["example_trace_spans"] = ev["traces"]["example_trace_spans"][:-1]
@@ -990,6 +1249,20 @@ def evidence_text(inc):
         lines.append("• 컨테이너: " + " · ".join(parts))
     if ev.get("related_firing_alerts"):
         lines.append("• 함께 울리는 경보: " + "; ".join(ev["related_firing_alerts"][:6]))
+    k8s = ev.get("k8s") or {}
+    if k8s:
+        evs = k8s.get("events") or []
+        warn = [e for e in evs if e.get("type") == "Warning"]
+        lines.append(f"• Kubernetes Events (경보 10분 전부터): {len(evs)}건, Warning {len(warn)}건"
+                     + ("" if k8s.get("events_ok") else " — 조회 실패"))
+        for e in (warn or evs)[:3]:
+            lines.append(f"  - {e.get('time')} {e.get('type')} {e.get('reason')} {e.get('object')}: {e.get('message')}"[:300])
+        for pl in (k8s.get("previous_logs") or [])[:2]:
+            n = len(pl.get("last_lines") or [])
+            lines.append(f"• 직전 컨테이너 로그 {pl.get('pod')}/{pl.get('container')}: "
+                         + (f"마지막 {n}줄 수집" if not pl.get("error") else f"조회 실패({pl['error']})"))
+    for d in (ev.get("diagnosis") or [])[:4]:
+        lines.append(f"• *규칙 판정 [{d.get('confidence')}]* {d.get('finding')}")
     lines.append(f"• 오류 로그 {num(lg.get('error_line_count_window'), 0)}줄 (구간 내)")
     for g in (lg.get("error_groups") or [])[:3]:
         meta = " ".join(f"{k}={g.get(f)}" for k, f in (("event", "event"), ("path", "http_path"), ("status", "http_status"))
@@ -1178,8 +1451,10 @@ def handle_firing(inc, received_at):
     inc.evidence = collect_evidence(inc)
     # 로그·5xx로 첫 오류를 못 찾았으면(재시작 경보 등) 컨테이너 마지막 종료 시각을 첫 이상 시각으로 쓴다
     if "first_error" not in inc.t:
-        ts = [parse_ts(c.get("last_terminated_at")) for c in (inc.evidence or {}).get("container_states") or []
-              if c.get("last_terminated_at") and (not inc.labels.get("pod") or c.get("pod") == inc.labels.get("pod"))]
+        ev0 = inc.evidence or {}
+        cands = [(c.get("pod"), c.get("last_terminated_at")) for c in ev0.get("container_states") or []]
+        cands += [(p.get("pod"), (p.get("last_terminated") or {}).get("finished_at")) for p in (ev0.get("k8s") or {}).get("pod_states") or []]
+        ts = [parse_ts(t) for pod, t in cands if t and (not inc.labels.get("pod") or pod == inc.labels.get("pod"))]
         ts = [t for t in ts if t]
         if ts:
             inc.mark("first_error", max(ts), "실측: kube-state-metrics 컨테이너 마지막 종료 시각")

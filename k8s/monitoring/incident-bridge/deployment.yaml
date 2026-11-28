@@ -2,6 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: incident-bridge
+  namespace: monitoring
 spec:
   # 사건 상태를 메모리에 두므로 1개만 실행 (재시작 시 Slack 메시지 metadata로 스레드·호출 여부 복구)
   replicas: 1
@@ -18,7 +19,8 @@ spec:
       serviceAccountName: incident-bridge
       nodeSelector:
         role: general
-      automountServiceAccountToken: false
+      # event namespace 읽기 전용 Role(rbac-event.yaml)로 Events·Pod 상태·직전 로그를 조회하기 위해 토큰 마운트
+      automountServiceAccountToken: true
       terminationGracePeriodSeconds: 10
       securityContext:
         runAsNonRoot: true

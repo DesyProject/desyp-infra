@@ -4,20 +4,23 @@
 # 사전 조건: monitoring namespace에 Secret incident-bridge-secrets (README 참고, Git에 넣지 않음)
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: monitoring
+# namespace를 전체에 덮어쓰지 않음: rbac-event.yaml은 event namespace에 만들어야 하므로 각 파일에 namespace를 직접 적음
 
 resources:
   - serviceaccount.yaml
   - deployment.yaml
   - service.yaml
+  - rbac-event.yaml
 
 # 코드·대상 매핑이 바뀌면 ConfigMap 이름 해시가 바뀌어 Deployment가 자동으로 재시작됨
 configMapGenerator:
   - name: incident-bridge-code
+    namespace: monitoring
     files:
       - bridge.py
       - targets.json
   - name: incident-bridge-config
+    namespace: monitoring
     literals:
       - SLACK_CHANNEL_ID=C0CLMTNQVD3
       - ALLOWED_ALERTNAMES=DesypSyntheticHigh5xxRate
