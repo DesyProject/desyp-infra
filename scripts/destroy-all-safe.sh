@@ -8,6 +8,8 @@ AWS_REGION="${AWS_REGION:-ap-northeast-2}"
 EXPECTED_ACCOUNT_ID="${EXPECTED_ACCOUNT_ID:-132568187261}"
 EXPECTED_CONTEXT="${EXPECTED_CONTEXT:-desyp-dev}"
 ADMIN_CIDR="${ADMIN_CIDR:-}"
+DESTROY_PERSISTENT="${DESTROY_PERSISTENT:-false}"
+DESTROY_DNS="${DESTROY_DNS:-false}"
 BACKUP_DIR="/tmp/desyp-destroy-state-$(date -u +%Y%m%dT%H%M%SZ)"
 
 trap 'echo "삭제 실패: line=$LINENO command=$BASH_COMMAND" >&2' ERR
@@ -72,6 +74,11 @@ for command in aws terraform kubectl helm jq grep date; do
   require_command "$command"
 done
 
+for flag in DESTROY_PERSISTENT DESTROY_DNS; do
+  [[ "${!flag}" =~ ^(true|false)$ ]] || \
+    die "$flag 는 true 또는 false여야 합니다."
+done
+
 [[ -n "$ADMIN_CIDR" ]] || \
   die "ADMIN_CIDR를 지정하세요. 예: ADMIN_CIDR=221.154.169.35/32 ./scripts/destroy-all-safe.sh"
 
@@ -105,7 +112,11 @@ terraform -chdir="$PROJECT_ROOT/environments/dev/event-data" output -json |
     and has("dynamodb_table_arn")
   ' >/dev/null
 
-read -r -p "런타임 인프라를 삭제하려면 destroy를 입력하세요: " answer
+echo "삭제 범위: Event·Edge·Monitoring·EKS·Event Data·Network"
+[[ "$DESTROY_DNS" == "true" ]] && echo "추가 삭제: ACM 인증서(DNS Terraform)"
+[[ "$DESTROY_PERSISTENT" == "true" ]] && echo "추가 삭제: ECR 이미지와 monitoring-test S3 데이터"
+
+read -r -p "위 리소스를 삭제하려면 destroy를 입력하세요: " answer
 [[ "$answer" == "destroy" ]] || die "삭제를 중단했습니다."
 
 mkdir -p "$BACKUP_DIR"
@@ -161,6 +172,12 @@ terraform_destroy \
 terraform_destroy \
   external-load-test \
   "$PROJECT_ROOT/environments/dev/external-load-test"
+
+if [[ "$DESTROY_DNS" == "true" ]]; then
+  terraform_destroy \
+    dns \
+    "$PROJECT_ROOT/environments/dev/dns"
+fi
 
 log "Event 워크로드 삭제"
 
@@ -245,7 +262,35 @@ terraform_destroy \
   network \
   "$PROJECT_ROOT/environments/dev/network"
 
+if [[ "$DESTROY_PERSISTENT" == "true" ]]; then
+  ECR_DIR="$PROJECT_ROOT/environments/dev/ecr"
+
+  log "ECR force_delete 활성화"
+
+  terraform -chdir="$ECR_DIR" init -reconfigure -input=false
+  terraform -chdir="$ECR_DIR" apply \
+    -input=false \
+    -auto-approve \
+    -var="force_delete=true"
+
+  terraform_destroy \
+    ecr \
+    "$ECR_DIR" \
+    -var="force_delete=true"
+
+  terraform_destroy \
+    storage-test \
+    "$PROJECT_ROOT/environments/dev/storage-test"
+fi
+
 echo
-echo "런타임 인프라 삭제 완료"
+echo "선택한 인프라 삭제 완료"
 echo "Terraform state 백업: $BACKUP_DIR"
-echo "ECR과 storage-test는 유지했습니다."
+
+if [[ "$DESTROY_PERSISTENT" != "true" ]]; then
+  echo "ECR과 storage-test는 유지했습니다."
+fi
+
+if [[ "$DESTROY_DNS" != "true" ]]; then
+  echo "DNS Terraform의 ACM 인증서는 유지했습니다."
+fi

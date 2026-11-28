@@ -5,6 +5,14 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$PROJECT_ROOT/scripts/lib/bootstrap-common.sh"
 
+EVENT_CONFIG_FILE="${EVENT_CONFIG_FILE:-$PROJECT_ROOT/environments/dev/event.env}"
+
+if [[ -f "$EVENT_CONFIG_FILE" ]]; then
+  set -a
+  source "$EVENT_CONFIG_FILE"
+  set +a
+fi
+
 WORKER_ROOT="${WORKER_ROOT:-${APP_ROOT:-$HOME/event-project}}"
 EVENT_API_ROOT="${EVENT_API_ROOT:-$HOME/desyp-entry}"
 AWS_PROFILE="${AWS_PROFILE:-event-dev}"
@@ -17,6 +25,8 @@ EVENT_START_AT="${EVENT_START_AT:-}"
 EVENT_END_AT="${EVENT_END_AT:-}"
 EVENT_WINNING_NUMBERS="${EVENT_WINNING_NUMBERS:-}"
 EVENT_ALLOWED_ORIGINS="${EVENT_ALLOWED_ORIGINS:-https://www.desyp.site,https://desyp.site}"
+ENABLE_CUSTOM_DOMAIN="${ENABLE_CUSTOM_DOMAIN:-false}"
+CUSTOM_DOMAIN_NAME="${CUSTOM_DOMAIN_NAME:-event-api.desyp.site}"
 
 validate_winning_numbers() {
   local raw="$1"
@@ -46,6 +56,7 @@ for file in \
   "$PROJECT_ROOT/scripts/bootstrap-alb-controller.sh" \
   "$PROJECT_ROOT/scripts/bootstrap-metrics-server.sh" \
   "$PROJECT_ROOT/scripts/bootstrap-event-platform.sh" \
+  "$PROJECT_ROOT/scripts/bootstrap-dns.sh" \
   "$PROJECT_ROOT/scripts/bootstrap-edge.sh"
 do
   [[ -f "$file" ]] || die "필수 파일이 없습니다: $file"
@@ -60,6 +71,13 @@ done
 
 validate_winning_numbers "$EVENT_WINNING_NUMBERS" || \
   die "EVENT_WINNING_NUMBERS는 1을 포함한 서로 다른 양의 정수 18개여야 합니다."
+
+[[ "$ENABLE_CUSTOM_DOMAIN" =~ ^(true|false)$ ]] || \
+  die "ENABLE_CUSTOM_DOMAIN은 true 또는 false여야 합니다."
+
+if [[ "$ENABLE_CUSTOM_DOMAIN" == "true" ]]; then
+  [[ -n "$CUSTOM_DOMAIN_NAME" ]] || die "CUSTOM_DOMAIN_NAME이 필요합니다."
+fi
 
 resolve_image_tag() {
   local repository="$1"
@@ -112,6 +130,14 @@ docker version >/dev/null
 export AWS_PROFILE
 export AWS_REGION
 export AWS_DEFAULT_REGION="$AWS_REGION"
+
+if [[ "$ENABLE_CUSTOM_DOMAIN" == "true" ]]; then
+  log "Custom domain 인증서 구성"
+
+  CUSTOM_DOMAIN_NAME="$CUSTOM_DOMAIN_NAME" \
+  AUTO_APPROVE="${AUTO_APPROVE:-false}" \
+  bash "$PROJECT_ROOT/scripts/bootstrap-dns.sh"
+fi
 
 terraform_apply_root \
   network \
@@ -306,6 +332,9 @@ bash "$PROJECT_ROOT/scripts/bootstrap-event-platform.sh"
 log "CloudFront 외부 요청 경로 구성"
 
 EXPECTED_CONTEXT="$EXPECTED_CONTEXT" \
+ENABLE_CUSTOM_DOMAIN="$ENABLE_CUSTOM_DOMAIN" \
+CUSTOM_DOMAIN_NAME="$CUSTOM_DOMAIN_NAME" \
+AUTO_APPROVE="${AUTO_APPROVE:-false}" \
 bash "$PROJECT_ROOT/scripts/bootstrap-edge.sh"
 
 log "모니터링·장애 자동분석 설치"
