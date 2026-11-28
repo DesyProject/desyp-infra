@@ -5,6 +5,12 @@
 
 데이터 소스 uid: prometheus(kube-prometheus-stack 기본), cloudwatch(platform/monitoring-values.yaml).
 CloudWatch 지표는 보통 1~3분 늦게 들어온다(제공자 수집 지연).
+
+임계값 근거 표기 (README "패널별 목적과 임계값 근거"와 같은 내용)
+  [팀 기준] docs/event-load-test-results.md 성능 기준: HTTP 실패율 1% 미만, Dropped 0건, p95 500ms 미만, p99 1,000ms 미만
+  [설정값]  environments/dev/event-data/main.tf (SQS visibility_timeout 60초), environments/dev/event.env.example (EVENT_API_REPLICAS=3)
+  [관례]    팀 기준이 없어 일반 운영 관례를 쓴 값 (MemoryDB 엔진 CPU 70%/90%)
+  [실측]    같은 문서의 워밍업 후 5,000 RPS 결과 (p95 9.28ms, 실패 0)
 """
 import json
 
@@ -66,7 +72,7 @@ def with_refids(targets):
     return targets
 
 
-def stat(title, targets, unit="short", desc="", thresholds=None, decimals=None):
+def stat(title, targets, unit="short", desc="", thresholds=None, decimals=None, no_value=None):
     p = {"type": "stat", "id": nid(), "title": title, "description": desc,
          "datasource": targets[0]["datasource"], "targets": with_refids(targets),
          "fieldConfig": {"defaults": {"unit": unit, "color": {"mode": "thresholds"},
@@ -77,15 +83,22 @@ def stat(title, targets, unit="short", desc="", thresholds=None, decimals=None):
                      "colorMode": "value", "graphMode": "area", "textMode": "auto", "justifyMode": "auto"}}
     if decimals is not None:
         p["fieldConfig"]["defaults"]["decimals"] = decimals
+    if no_value is not None:
+        p["fieldConfig"]["defaults"]["noValue"] = no_value
     return p
 
 
-def ts(title, targets, unit="short", desc="", stack=False, min0=True):
+def ts(title, targets, unit="short", desc="", stack=False, min0=True, lines=None):
+    """lines: [(값, 색), ...] 기준선. 시리즈 색과 별개로 점선으로 그린다."""
     custom = {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "showPoints": "never",
               "spanNulls": True, "stacking": {"mode": "normal" if stack else "none", "group": "A"}}
     d = {"unit": unit, "custom": custom, "color": {"mode": "palette-classic"}}
     if min0:
         d["min"] = 0
+    if lines:
+        custom["thresholdsStyle"] = {"mode": "dashed"}
+        d["thresholds"] = {"mode": "absolute", "steps": [{"color": "transparent", "value": None}] +
+                           [{"color": c, "value": v} for v, c in lines]}
     return {"type": "timeseries", "id": nid(), "title": title, "description": desc,
             "datasource": targets[0]["datasource"], "targets": with_refids(targets),
             "fieldConfig": {"defaults": d, "overrides": []},
@@ -93,7 +106,17 @@ def ts(title, targets, unit="short", desc="", stack=False, min0=True):
                         "tooltip": {"mode": "multi", "sort": "desc"}}}
 
 
-RED = [{"color": "green", "value": None}, {"color": "orange", "value": 0.01}, {"color": "red", "value": 0.05}]
+def steps(*pairs):
+    """steps((None, "green"), (0.01, "red")) → Grafana 임계값 단계"""
+    return [{"color": c, "value": v} for v, c in pairs]
+
+
+# 응모 API 5xx: 빨강 1% = [팀 기준] HTTP 실패율 1% 미만. 주황 0.1% = [실측] 실패 0건이라 0.1%도 이미 평소와 다름
+ERR_5XX = steps((None, "green"), (0.001, "orange"), (0.01, "red"))
+# p95: 빨강 500ms = [팀 기준]. 주황 100ms = [실측] p95 9.28ms의 약 10배
+P95 = steps((None, "green"), (0.1, "orange"), (0.5, "red"))
+# 0이어야 정상인 유실 신호: 1건부터 빨강 = [팀 기준] Dropped 0건
+ZERO = steps((None, "green"), (1, "red"))
 
 # ------------------------------------------------------------------ 1. 응모 API
 row("응모 API (event-api) — 앱 지표")
@@ -105,16 +128,18 @@ L.add(stat("응모 성공(created) 비율", [prom(
     "percentunit", "rate_limited·closed·replayed는 실패가 아니라 정책 결과", decimals=1), 4)
 L.add(stat("응모 API 5xx 비율", [prom(
     f'(sum(rate(http_server_requests_seconds_count{{namespace="{NS}",uri="{API_URI}",status=~"5.."}}[1m])) or vector(0)) / sum(rate(http_server_requests_seconds_count{{namespace="{NS}",uri="{API_URI}"}}[1m]))')],
-    "percentunit", "5xx가 한 건도 없으면 0%, 응모 요청 자체가 없으면 No data", thresholds=RED, decimals=2), 4)
+    "percentunit", "주황 0.1% · 빨강 1%. 근거: 팀 부하 테스트 기준 HTTP 실패율 1% 미만, 실측 0%. 5xx가 없으면 0%, 응모 요청 자체가 없으면 No data",
+    thresholds=ERR_5XX, decimals=2), 4)
 L.add(stat("응모 API p95", [prom(
     f'histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{{namespace="{NS}",uri="{API_URI}"}}[1m])))')],
-    "s", thresholds=[{"color": "green", "value": None}, {"color": "orange", "value": 0.3}, {"color": "red", "value": 1}],
+    "s", "주황 100ms · 빨강 500ms. 근거: 팀 기준 p95 500ms 미만, 실측 p95 9.28ms(5,000 RPS)", thresholds=P95,
     decimals=3), 4)
 L.add(stat("마지막 접수 번호", [prom(f'max(desyp_entry_last_receipt{{namespace="{NS}"}})')], "none",
            "지금까지 발급한 마지막 접수 번호"), 4)
 L.add(stat("event-api 준비 Pod", [prom(
     f'max(kube_deployment_status_replicas_available{{namespace="{NS}",deployment="event-api"}})', instant=True)], "none",
-    thresholds=[{"color": "red", "value": None}, {"color": "orange", "value": 1}, {"color": "green", "value": 2}]), 4)
+    "빨강 2개 미만(1개가 죽으면 응모 중단) · 주황 3개 미만 · 초록 3개 이상. 근거: event.env EVENT_API_REPLICAS=3(본 이벤트 운영값). 운영값을 바꾸면 이 기준도 바꿀 것",
+    thresholds=steps((None, "red"), (2, "orange"), (3, "green"))), 4)
 L.end()
 
 L = Line(8)
@@ -125,7 +150,8 @@ L.add(ts("응모 API 응답 시간", [
     prom(f'histogram_quantile(0.50, sum by (le) (rate(http_server_requests_seconds_bucket{{namespace="{NS}",uri="{API_URI}"}}[1m])))', "p50"),
     prom(f'histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{{namespace="{NS}",uri="{API_URI}"}}[1m])))', "p95"),
     prom(f'histogram_quantile(0.99, sum by (le) (rate(http_server_requests_seconds_bucket{{namespace="{NS}",uri="{API_URI}"}}[1m])))', "p99"),
-], "s"), 8)
+], "s", "주황 점선 500ms = p95 기준, 빨간 점선 1s = p99 기준 (팀 부하 테스트 기준)",
+    lines=[(0.5, "orange"), (1, "red")]), 8)
 L.add(ts("HTTP 상태 코드별 (/api)", [prom(
     f'sum by (status) (rate(http_server_requests_seconds_count{{namespace="{NS}",uri=~"/api/.*"}}[1m]))', "{{status}}")],
     "reqps", stack=True), 8)
@@ -146,6 +172,26 @@ L.end()
 
 # ------------------------------------------------------------------ 2. 파이프라인
 row("파이프라인 — relay → SQS → writer → DynamoDB (CloudWatch는 1~3분 지연)")
+L = Line(5)
+L.add(stat("DLQ 메시지", [cw("AWS/SQS", "ApproximateNumberOfMessagesVisible", {"QueueName": [DLQ]}, "Maximum")],
+           "none", "1건부터 빨강. 근거: 팀 기준 Dropped 0건. 처리에 반복 실패한 응모가 쌓이는 곳", thresholds=ZERO), 4)
+L.add(stat("DynamoDB 쓰기 스로틀", [cw("AWS/DynamoDB", "WriteThrottleEvents", {"TableName": [TABLE]}, "Sum")],
+           "none", "1건부터 빨강. 근거: 팀 기준 Dropped 0건. 스로틀이 없으면 CloudWatch가 값을 보내지 않아 0으로 표시",
+           thresholds=ZERO, no_value="0"), 4)
+L.add(stat("DynamoDB 시스템 오류", [cw("AWS/DynamoDB", "SystemErrors", {"TableName": [TABLE], "Operation": ["*"]}, "Sum", exact=False)],
+           "none", "1건부터 빨강. 근거: 팀 기준 Dropped 0건. 오류가 없으면 값이 없어 0으로 표시", thresholds=ZERO, no_value="0"), 4)
+L.add(stat("SQS 가장 오래된 메시지", [cw("AWS/SQS", "ApproximateAgeOfOldestMessage", {"QueueName": [QUEUE]}, "Maximum")],
+           "s", "주황 30초 · 빨강 60초. 근거: SQS visibility timeout 60초(event-data/main.tf). 넘으면 처리 중인 메시지가 다시 보여 중복 처리될 수 있음",
+           thresholds=steps((None, "green"), (30, "orange"), (60, "red"))), 4)
+L.add(stat("event Pod 재시작 (10분)", [prom(
+    f'sum(increase(kube_pod_container_status_restarts_total{{namespace="{NS}"}}[10m])) or vector(0)', instant=True)],
+    "none", "1회부터 빨강. 근거: 이벤트 10분 동안 재시작은 0이어야 정상. OOM·probe 실패를 확인할 것",
+    thresholds=steps((None, "green"), (0.5, "red")), decimals=0), 4)  # increase()는 0.98처럼 소수가 나올 수 있어 0.5로 판정
+L.add(stat("2분 넘게 Pending인 Pod", [prom(
+    f'count((time() - kube_pod_created{{namespace="{NS}"}}) > 120 and on (namespace, pod) (kube_pod_status_phase{{namespace="{NS}",phase="Pending"}} == 1)) or vector(0)', instant=True)],
+    "none", "1개부터 빨강. 근거: 2분 넘게 자리를 못 잡으면 Karpenter 노드 용량 부족(NodePool CPU 상한 등)", thresholds=ZERO, decimals=0), 4)
+L.end()
+
 L = Line(8)
 L.add(ts("SQS 대기 메시지", [
     cw("AWS/SQS", "ApproximateNumberOfMessagesVisible", {"QueueName": [QUEUE]}, "Maximum", label="entries 대기"),
@@ -153,7 +199,7 @@ L.add(ts("SQS 대기 메시지", [
 ], "none", "writer가 따라가지 못하면 대기 수가 쌓임. DLQ는 0이어야 정상"), 8)
 L.add(ts("SQS 가장 오래된 메시지 나이", [
     cw("AWS/SQS", "ApproximateAgeOfOldestMessage", {"QueueName": [QUEUE]}, "Maximum", label="entries"),
-], "s"), 8)
+], "s", "주황 점선 30초 · 빨간 점선 60초 (SQS visibility timeout 60초)", lines=[(30, "orange"), (60, "red")]), 8)
 L.add(ts("SQS 송신·삭제(처리) 수/분", [
     cw("AWS/SQS", "NumberOfMessagesSent", {"QueueName": [QUEUE]}, "Sum", label="송신(relay)"),
     cw("AWS/SQS", "NumberOfMessagesDeleted", {"QueueName": [QUEUE]}, "Sum", label="삭제(writer 처리 완료)"),
@@ -169,7 +215,8 @@ L.add(ts("DynamoDB 쓰기 용량·스로틀", [
 L.add(ts("MemoryDB 엔진 CPU·연결", [
     cw("AWS/MemoryDB", "EngineCPUUtilization", {"ClusterName": [MEMORYDB], "NodeName": ["*"]}, "Maximum", exact=False,
        label="엔진 CPU % ${PROP('Dim.NodeName')}"),
-], "percent"), 8)
+], "percent", "주황 점선 70% · 빨간 점선 90%. 근거: 팀 기준이 없어 일반 운영 관례값 사용(근거가 가장 약함, 부하 테스트 실측으로 보정 필요)",
+    lines=[(70, "orange"), (90, "red")]), 8)
 L.add(ts("relay·writer 실행 Pod / KEDA 목표", [
     prom(f'max by (deployment) (kube_deployment_status_replicas_available{{namespace="{NS}",deployment=~"relay|writer"}})', "{{deployment}} 실행"),
     prom(f'max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_desired_replicas{{namespace="{NS}"}})', "{{horizontalpodautoscaler}} 목표"),
@@ -204,7 +251,7 @@ L.add(ts("event Pod 메모리(working set)", [prom(
     f'sum by (pod) (container_memory_working_set_bytes{{namespace="{NS}",container!=""}})', "{{pod}}")], "bytes"), 8)
 L.add(ts("event Pod 재시작(10분 증가)", [prom(
     f'sum by (pod) (increase(kube_pod_container_status_restarts_total{{namespace="{NS}"}}[10m]))', "{{pod}}")],
-    "none", "0이 아니면 OOM·probe 실패 확인"), 8)
+    "none", "빨간 점선 1회. 0이 아니면 OOM·probe 실패 확인", lines=[(1, "red")]), 8)
 L.end()
 
 L = Line(8)
