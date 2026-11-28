@@ -105,9 +105,10 @@ alloy:
       // event namespace: 장애 분석에 필요한 오류·경고·예외 줄만 남김.
       // 이벤트 중 요청마다 남는 INFO 로그(최대 수천 줄/초)가 Loki(CPU 100m)를 넘치게 하지 않도록 거르고, 초당 상한도 둔다.
       // Spring 텍스트 로그("... ERROR 1 --- [...]")와 JSON 로그("level":"ERROR") 둘 다 걸러진다.
+      // match 선택자는 LogQL의 백틱 문자열을 받지 않으므로 큰따옴표만 쓰고, 정규식에 역슬래시 대신 [[:space:]]를 쓴다.
       loki.process "event_filter" {
         stage.match {
-          selector            = "{namespace=\"event\"} !~ `(ERROR|WARN|FATAL|Exception|Error:|Caused by|^\\s+at )`"
+          selector            = "{namespace=\"event\"} !~ \"(ERROR|WARN|FATAL|Exception|Error:|Caused by|^[[:space:]]+at )\""
           action              = "drop"
           drop_counter_reason = "event_non_error"
         }
