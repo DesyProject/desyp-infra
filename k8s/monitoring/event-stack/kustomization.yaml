@@ -1,0 +1,21 @@
+# DesyP 이벤트 서비스 관측: event-api 지표 수집 + Grafana 대시보드
+# 적용: kubectl apply -k k8s/monitoring/event-stack   (platform apply 이후)
+# 대시보드 수정: gen_dashboard.py를 고친 뒤
+#   python3 gen_dashboard.py > dashboards/desyp-event-service.json
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: monitoring
+
+resources:
+  - servicemonitor-event-api.yaml
+
+# Grafana sidecar가 grafana_dashboard=1 라벨의 ConfigMap을 대시보드로 자동 등록
+# (Grafana에 저장소가 없어도 Pod 재시작 후 유지됨)
+configMapGenerator:
+  - name: desyp-event-service-dashboard
+    files:
+      - dashboards/desyp-event-service.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"

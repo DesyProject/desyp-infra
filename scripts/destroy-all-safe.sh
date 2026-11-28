@@ -190,6 +190,10 @@ log "모니터링·장애 자동분석 삭제"
 # desyp-test namespace, incident-bridge Secret) 순서. 클러스터를 지우기 전에 platform state를 비워야
 # 다음 재구축 때 state와 실제가 어긋나지 않음. Secrets Manager desyp/dev/incident-bridge는 보존.
 kubectl delete \
+  --kustomize "$PROJECT_ROOT/k8s/monitoring/event-stack" \
+  --ignore-not-found
+
+kubectl delete \
   --kustomize "$PROJECT_ROOT/k8s/monitoring/incident-bridge" \
   --ignore-not-found
 

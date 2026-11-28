@@ -54,6 +54,10 @@ grafana:
   nodeSelector:
     role: general
 
+  # Pod Identity(CloudWatch 읽기) 연결 후 재시작을 유도. 연결 방식을 바꾸면 값을 올릴 것
+  podAnnotations:
+    desyp.kr/pod-identity: grafana-cloudwatch-v1
+
   service:
     type: ClusterIP
 
@@ -89,6 +93,17 @@ grafana:
       url: http://tempo.monitoring.svc.cluster.local:3200
       isDefault: false
       editable: false
+
+    # SQS·DynamoDB·MemoryDB·ALB·CloudFront·WAF 지표 (Pod Identity, platform/grafana-cloudwatch.tf)
+    - name: CloudWatch
+      uid: cloudwatch
+      type: cloudwatch
+      access: proxy
+      isDefault: false
+      editable: false
+      jsonData:
+        authType: default
+        defaultRegion: ap-northeast-2
 
 alertmanager:
   enabled: true
@@ -185,6 +200,10 @@ prometheusOperator:
 kube-state-metrics:
   nodeSelector:
     role: general
+
+  # 대시보드 "노드 수 (노드 풀별)"에 필요한 노드 라벨만 노출
+  metricLabelsAllowlist:
+    - nodes=[karpenter.sh/nodepool,node.kubernetes.io/instance-type]
 
   resources:
     requests:

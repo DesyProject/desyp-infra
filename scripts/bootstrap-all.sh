@@ -317,6 +317,7 @@ terraform_apply_root \
 
 kubectl apply --filename "$PROJECT_ROOT/k8s/desyp-test/"
 kubectl apply --kustomize "$PROJECT_ROOT/k8s/monitoring/incident-bridge"
+kubectl apply --kustomize "$PROJECT_ROOT/k8s/monitoring/event-stack"
 kubectl rollout status deployment/incident-bridge \
   --namespace monitoring \
   --timeout=180s
