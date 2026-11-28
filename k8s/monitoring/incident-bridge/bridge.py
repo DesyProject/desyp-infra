@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """
-DesyP incident-bridge (PoC)
+DesyP incident-bridge
 
 Alertmanager webhook -> Slack 최초 알림 -> 증거 수집(Prometheus/Loki/Tempo)
 -> Claude Code 예약 작업(API 트리거) 1회 호출 -> resolved 시 같은 스레드에 복구·시간표.
+
+- 받는 경보: ALLOWED_ALERTNAMES(합성 테스트) 또는 desyp_incident="true" 라벨(실제 서비스 장애 판정 규칙).
+- 같은 대상(desyp_target 또는 namespace/service)의 경보는 GROUP_WINDOW_MINUTES 안이면 한 사건으로 묶는다.
+  두 번째 경보부터는 스레드에 "추가 경보"만 남기고 Claude는 다시 부르지 않는다. 모든 경보가 해제되면 복구.
 
 - AI 호출은 하지 않는다. 분석은 Claude 예약 작업 세션이 Slack 커넥터로 스레드에 게시한다.
 - 표준 라이브러리만 사용한다(이미지 빌드 없이 python slim 이미지 + ConfigMap으로 실행).
@@ -26,7 +30,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KST = timezone(timedelta(hours=9))
-BRIDGE_VERSION = "0.1.2"
+BRIDGE_VERSION = "0.2.0"
 
 # ---------------------------------------------------------------- 설정
 
@@ -56,6 +60,7 @@ CFG = {
     "watch_interval": float(env("WATCH_INTERVAL_SECONDS", "20")),
     "require_prom_verify": env("REQUIRE_PROMETHEUS_VERIFY", "true").lower() == "true",
     "resolved_post_attempts": int(env("RESOLVED_POST_ATTEMPTS", "15")),
+    "group_window_minutes": float(env("GROUP_WINDOW_MINUTES", "30")),
 }
 
 logging.basicConfig(stream=sys.stdout, level=logging.INFO, format="%(message)s")
@@ -271,7 +276,7 @@ def slack_replies(thread_ts):
     return slack_call("conversations.replies", {"channel": CFG["slack_channel"], "ts": thread_ts, "limit": 100}, http_method="GET")
 
 
-def slack_find_incident_message(incident_id, oldest_dt):
+def slack_find_incident_message(incident_id, oldest_dt, fingerprint=None):
     """Pod 재시작 후 상태 복구: 채널 기록에서 metadata.incident_id가 같은 최초 알림을 찾는다."""
     params = {
         "channel": CFG["slack_channel"],
@@ -282,7 +287,10 @@ def slack_find_incident_message(incident_id, oldest_dt):
     data = slack_call("conversations.history", params, http_method="GET")
     for m in data.get("messages", []):
         md = (m.get("metadata") or {})
-        if md.get("event_type") == "desyp_incident" and md.get("event_payload", {}).get("incident_id") == incident_id:
+        ep = md.get("event_payload", {}) if md.get("event_type") == "desyp_incident" else {}
+        if not ep:
+            continue
+        if ep.get("incident_id") == incident_id or (fingerprint and fingerprint in (ep.get("fingerprints") or [])):
             return m
     return None
 
@@ -303,7 +311,10 @@ def load_targets():
 
 
 def resolve_target(labels):
-    """알림 라벨(namespace/service) 우선, 없으면 alertname으로 설정된 대상 매핑을 사용."""
+    """desyp_target 라벨 → namespace/service 라벨 → alertname 매핑 순서로 대상을 찾는다."""
+    dt = labels.get("desyp_target")
+    if dt and dt in TARGETS:
+        return dt, TARGETS[dt], "desyp_target_label"
     ns, svc = labels.get("namespace"), labels.get("service")
     if ns and svc and f"{ns}/{svc}" in TARGETS:
         return f"{ns}/{svc}", TARGETS[f"{ns}/{svc}"], "alert_labels"
@@ -327,6 +338,12 @@ class Incident:
         self.starts_at = parse_ts(alert.get("startsAt"))
         self.target_key, self.target, self.target_source = resolve_target(self.labels)
         self.synthetic = (self.labels.get("synthetic") == "true") or bool(self.target and self.target.get("synthetic"))
+        self.drill = self.labels.get("drill") == "true"
+        # 이 사건에 묶인 경보들: fingerprint → 상태 (첫 경보 포함)
+        self.alerts = {}
+        self.seen_firing = False
+        self.group_key = group_key_of(self.labels, self.target_key, self.fingerprint)
+        self.add_alert(alert)
         self.thread_ts = None
         self.status = "new"
         self.t = {}            # 단계별 시각 (datetime)
@@ -341,6 +358,21 @@ class Incident:
         self.resolved_posted = False
         self.resolved_attempts = 0
         self.lock = threading.Lock()
+
+    def add_alert(self, alert):
+        fp = alert.get("fingerprint", "") or make_incident_id(alert)
+        lb = alert.get("labels", {})
+        new = fp not in self.alerts
+        if new:
+            self.alerts[fp] = {"alertname": lb.get("alertname"), "status": "firing",
+                               "starts_at": parse_ts(alert.get("startsAt")), "ends_at": None,
+                               "summary": (alert.get("annotations") or {}).get("summary", ""),
+                               "labels": {k: lb.get(k) for k in ("pod", "deployment", "service", "severity") if lb.get(k)},
+                               "announced": False}
+        return fp, new
+
+    def open_alerts(self):
+        return [fp for fp, a in self.alerts.items() if a["status"] == "firing"]
 
     def mark(self, key, dt, source):
         if dt is None:
@@ -359,6 +391,7 @@ class Incident:
                 "starts_at": iso(self.starts_at),
                 "claude_fired": self.claude["fired"],
                 "status": self.status,
+                "fingerprints": list(self.alerts.keys())[:20],
             },
         }
 
@@ -376,6 +409,8 @@ class Incident:
             "analysis": self.analysis,
             "gaps": self.gaps,
             "received_events": self.received_events,
+            "alerts": {fp: {k: (iso(v) if isinstance(v, datetime) else v) for k, v in a.items()}
+                       for fp, a in self.alerts.items()},
         }
 
 
@@ -383,6 +418,11 @@ INCIDENTS = {}
 INC_LOCK = threading.Lock()
 EVENTS = queue.Queue()
 FIRE_LOG = []  # 최근 1시간 Claude 호출 시각(안전 상한)
+
+
+def group_key_of(labels, target_key, fingerprint):
+    """같은 사건으로 묶는 기준: 대상 키(desyp_target 등). 대상을 못 찾으면 경보 하나가 한 사건."""
+    return target_key or f"fp:{fingerprint}"
 
 
 def make_incident_id(alert):
@@ -415,7 +455,8 @@ def prom_range(expr, start, end, step):
 def prom_active_alert(inc):
     """Prometheus /api/v1/alerts에서 같은 알림을 찾아 state·activeAt(pending 시작)을 얻는다."""
     d = get_json(f"{CFG['prom']}/api/v1/alerts")
-    want = {k: inc.labels.get(k) for k in ("alertname", "namespace", "service") if inc.labels.get(k)}
+    want = {k: inc.labels.get(k) for k in ("alertname", "namespace", "service", "pod", "deployment", "desyp_target", "drill")
+            if inc.labels.get(k)}
     for a in d.get("data", {}).get("alerts", []):
         lb = a.get("labels", {})
         if all(lb.get(k) == v for k, v in want.items()):
@@ -496,6 +537,8 @@ def find_first_error(inc, tgt, window_start, window_end):
             return datetime.fromtimestamp(ns / 1e9, tz=timezone.utc), "실측: Loki 첫 오류 로그 타임스탬프"
     except Exception as e:  # noqa: BLE001
         inc.gaps.append(f"첫 오류 로그 조회 실패(Loki): {type(e).__name__}")
+    if not tgt.get("http_metrics", True):
+        return None, None
     try:
         sel = tgt["prom_selector"]
         expr = f'sum(increase(http_server_requests_seconds_count{{{sel}, status=~"5.."}}[30s])) > 0'
@@ -506,6 +549,43 @@ def find_first_error(inc, tgt, window_start, window_end):
     except Exception as e:  # noqa: BLE001
         inc.gaps.append(f"첫 오류 메트릭 조회 실패(Prometheus): {type(e).__name__}")
     return None, None
+
+
+SPRING_TEXT = re.compile(
+    r"^(?P<time>\S+)\s+(?P<level>TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\s+\S*\s*---\s+\[(?P<app>[^\]]*)\]\s*(?:\[(?P<thread>[^\]]*)\]\s*)?(?P<logger>\S+)\s*:\s?(?P<msg>.*)$")
+LEVEL_ANY = re.compile(r"\b(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\b")
+
+
+def parse_log_line(line):
+    """JSON 로그는 그대로, Spring Boot 기본 텍스트 로그는 level·logger·message로 나눈다."""
+    try:
+        j = json.loads(line)
+        if isinstance(j, dict):
+            return j
+    except ValueError:
+        pass
+    m = SPRING_TEXT.match(line.strip())
+    if m:
+        return {"level": m.group("level"), "logger_name": m.group("logger"), "message": m.group("msg"),
+                "thread": m.group("thread") or m.group("app")}
+    lv = LEVEL_ANY.search(line)
+    return {"level": lv.group(1) if lv else None, "message": line.strip()}
+
+
+_NORM = [
+    (re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?"), "<time>"),
+    (re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"), "<uuid>"),
+    (re.compile(r"\b[0-9a-fA-F]{16,}\b"), "<hex>"),
+    (re.compile(r"\b\d+\b"), "<n>"),
+]
+
+
+def normalize_message(msg):
+    """묶음(그룹) 키용: 시각·ID·숫자를 지워 같은 종류의 오류가 한 줄로 모이게 한다."""
+    t = str(msg or "")
+    for pat, rpl in _NORM:
+        t = pat.sub(rpl, t)
+    return t
 
 
 def collect_evidence(inc):
@@ -531,32 +611,48 @@ def collect_evidence(inc):
     except Exception as e:  # noqa: BLE001
         inc.gaps.append(f"알림 규칙 정의 조회 실패: {type(e).__name__}")
 
-    sel = tgt["prom_selector"]
-    func = tgt.get("functional_uri_regex", ".*")
-    queries = {
-        "error_ratio_now_2m": f'sum(increase(http_server_requests_seconds_count{{{sel}, uri=~"{func}", status=~"5.."}}[2m])) / sum(increase(http_server_requests_seconds_count{{{sel}, uri=~"{func}"}}[2m]))',
-        "requests_now_2m": f'sum(increase(http_server_requests_seconds_count{{{sel}, uri=~"{func}"}}[2m]))',
-        "up": f"min(up{{{sel}}})",
-        "p95_latency_seconds_2m": f'histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{{{sel}, uri=~"{func}"}}[2m])))',
-    }
-    for k, q in queries.items():
+    if tgt.get("http_metrics", True) and tgt.get("prom_selector"):
+        sel = tgt["prom_selector"]
+        func = tgt.get("functional_uri_regex", ".*")
+        queries = {
+            "error_ratio_now_2m": f'sum(increase(http_server_requests_seconds_count{{{sel}, uri=~"{func}", status=~"5.."}}[2m])) / sum(increase(http_server_requests_seconds_count{{{sel}, uri=~"{func}"}}[2m]))',
+            "requests_now_2m": f'sum(increase(http_server_requests_seconds_count{{{sel}, uri=~"{func}"}}[2m]))',
+            "up": f"min(up{{{sel}}})",
+            "p95_latency_seconds_2m": f'histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{{{sel}, uri=~"{func}"}}[2m])))',
+        }
+        for k, q in queries.items():
+            try:
+                ev["metrics"][k] = _vec_val(prom_query(q, end))
+            except Exception as e:  # noqa: BLE001
+                inc.gaps.append(f"메트릭 {k} 조회 실패: {type(e).__name__}")
         try:
-            ev["metrics"][k] = _vec_val(prom_query(q, end))
+            res = prom_query(f'sum by (uri, status, exception) (increase(http_server_requests_seconds_count{{{sel}, uri=~"{func}"}}[{win}]))', end)
+            ev["metrics"]["requests_by_uri_status_window"] = [
+                {**r["metric"], "count": round(float(r["value"][1]), 1)} for r in res]
+        except Exception as e:  # noqa: BLE001
+            inc.gaps.append(f"URI·상태별 요청 수 조회 실패: {type(e).__name__}")
+        try:
+            res = prom_range(queries["error_ratio_now_2m"], start, end, "30s")
+            ev["metrics"]["error_ratio_series_30s"] = [
+                [datetime.fromtimestamp(float(t), tz=timezone.utc).strftime("%H:%M:%SZ"), round(float(v), 3)]
+                for t, v in (res[0]["values"] if res else []) if v not in ("NaN",)]
+        except Exception as e:  # noqa: BLE001
+            inc.gaps.append(f"오류율 시계열 조회 실패: {type(e).__name__}")
+    else:
+        ev["metrics"]["http_metrics"] = "이 서비스는 HTTP 지표를 노출하지 않음"
+
+    # 대상별 추가 메트릭 (targets.json prom_queries)
+    for k, q in (tgt.get("prom_queries") or {}).items():
+        try:
+            res = prom_query(q, end)
+            if len(res) == 1 and not res[0].get("metric"):
+                ev["metrics"][k] = _vec_val(res)
+            else:
+                ev["metrics"][k] = {",".join(f"{lk}={lv}" for lk, lv in r["metric"].items()) or "value":
+                                    round(float(r["value"][1]), 4) for r in res[:20]}
         except Exception as e:  # noqa: BLE001
             inc.gaps.append(f"메트릭 {k} 조회 실패: {type(e).__name__}")
-    try:
-        res = prom_query(f'sum by (uri, status, exception) (increase(http_server_requests_seconds_count{{{sel}, uri=~"{func}"}}[{win}]))', end)
-        ev["metrics"]["requests_by_uri_status_window"] = [
-            {**r["metric"], "count": round(float(r["value"][1]), 1)} for r in res]
-    except Exception as e:  # noqa: BLE001
-        inc.gaps.append(f"URI·상태별 요청 수 조회 실패: {type(e).__name__}")
-    try:
-        res = prom_range(queries["error_ratio_now_2m"], start, end, "30s")
-        ev["metrics"]["error_ratio_series_30s"] = [
-            [datetime.fromtimestamp(float(t), tz=timezone.utc).strftime("%H:%M:%SZ"), round(float(v), 3)]
-            for t, v in (res[0]["values"] if res else []) if v not in ("NaN",)]
-    except Exception as e:  # noqa: BLE001
-        inc.gaps.append(f"오류율 시계열 조회 실패: {type(e).__name__}")
+
     ns = inc.labels.get("namespace") or tgt.get("namespace")
     if ns:
         try:
@@ -566,6 +662,27 @@ def collect_evidence(inc):
             ev["metrics"]["pod_ready"] = {r["metric"].get("pod"): float(r["value"][1]) for r in res}
         except Exception as e:  # noqa: BLE001
             inc.gaps.append(f"Pod 상태 메트릭 조회 실패: {type(e).__name__}")
+        try:
+            spec = prom_query(f'max by (deployment) (kube_deployment_spec_replicas{{namespace="{ns}"}})', end)
+            avail = prom_query(f'max by (deployment) (kube_deployment_status_replicas_available{{namespace="{ns}"}})', end)
+            av = {r["metric"].get("deployment"): float(r["value"][1]) for r in avail}
+            ev["metrics"]["deployments_available_of_desired"] = {
+                r["metric"].get("deployment"): f'{av.get(r["metric"].get("deployment"), 0):.0f}/{float(r["value"][1]):.0f}'
+                for r in spec}
+        except Exception as e:  # noqa: BLE001
+            inc.gaps.append(f"Deployment 상태 조회 실패: {type(e).__name__}")
+    # 같은 시각에 함께 울리는 장애 경보 (원인 범위를 좁히는 데 사용)
+    try:
+        res = prom_query('ALERTS{alertstate="firing", desyp_incident="true"}', end)
+        ev["related_firing_alerts"] = sorted({
+            f'{r["metric"].get("alertname")} target={r["metric"].get("desyp_target")}'
+            + (f' pod={r["metric"].get("pod")}' if r["metric"].get("pod") else "")
+            + (f' deployment={r["metric"].get("deployment")}' if r["metric"].get("deployment") else "")
+            for r in res})[:15]
+    except Exception as e:  # noqa: BLE001
+        inc.gaps.append(f"함께 울리는 경보 조회 실패: {type(e).__name__}")
+    if tgt.get("evidence_notes"):
+        ev["notes"] = list(tgt["evidence_notes"])
 
     # ---- 로그
     trace_ids_from_logs = []
@@ -582,11 +699,8 @@ def collect_evidence(inc):
         groups = {}
         samples = []
         for ts_ns, line in lines:
-            try:
-                j = json.loads(line)
-            except ValueError:
-                j = {"message": line}
-            msg = redact(j.get("message", ""), 200)
+            j = parse_log_line(line)
+            msg = redact(normalize_message(j.get("message", "")), 200)
             key = (j.get("event"), j.get("http_path"), j.get("http_status"), msg)
             groups[key] = groups.get(key, 0) + 1
             tid = j.get("trace_id")
@@ -608,6 +722,9 @@ def collect_evidence(inc):
         inc.gaps.append(f"오류 로그 조회 실패(Loki): {type(e).__name__}")
 
     # ---- 트레이스
+    if not tgt.get("tempo_service_name"):
+        ev["traces"]["status"] = "트레이스 미수집 서비스"
+        return ev
     try:
         svc_name = tgt.get("tempo_service_name")
         traces = tempo_search(f'{{ resource.service.name = "{svc_name}" && status = error }}', start, end, limit=10)
@@ -662,6 +779,9 @@ def build_fire_text(inc):
         "schema": "desyp-incident-v1",
         "incident_id": inc.id,
         "synthetic_test": inc.synthetic,
+        "drill": inc.drill,
+        "grouped_alerts": [{"alertname": a["alertname"], "status": a["status"], **a["labels"],
+                            "summary": redact(a["summary"], 200)} for a in inc.alerts.values()],
         "slack": {"channel_id": CFG["slack_channel"], "thread_ts": inc.thread_ts},
         "alert": {
             "alertname": inc.alertname,
@@ -744,12 +864,18 @@ def fire_claude(inc):
 
 
 def header_text(inc, state):
-    tag = "[합성 테스트] " if inc.synthetic else ""
+    tag = ("[훈련] " if inc.drill else "") + ("[합성 테스트] " if inc.synthetic else "")
     icon = {"firing": "🔴", "resolved": "✅"}.get(state, "⚠️")
     svc = inc.target_key or f"{inc.labels.get('namespace', '?')}/{inc.labels.get('service', '?')}"
+    extra = ""
+    others = [a for fp, a in inc.alerts.items() if fp != inc.fingerprint]
+    if others:
+        firing = sum(1 for a in inc.alerts.values() if a["status"] == "firing")
+        extra = f"\n묶인 경보 {len(inc.alerts)}개 (해제 안 된 경보 {firing}개): " + ", ".join(
+            sorted({a["alertname"] or "?" for a in inc.alerts.values()}))
     return (f"{icon} {tag}*{inc.alertname}* {state.upper()} — `{svc}`\n"
             f"incident_id: `{inc.id}` · firing(startsAt): {fmt_dual(inc.starts_at)}\n"
-            f"{redact(inc.annotations.get('summary', ''), 200)}")
+            f"{redact(inc.annotations.get('summary', ''), 200)}{extra}")
 
 
 def evidence_text(inc):
@@ -764,19 +890,35 @@ def evidence_text(inc):
     def num(v, nd):
         return f"{v:.{nd}f}" if isinstance(v, (int, float)) else "-"
     lines = ["*수집 증거 요약* (수집기 자동 수집, AI 분석 아님)",
-             f"• 구간: {ev.get('window', {}).get('start')} ~ {ev.get('window', {}).get('end')}",
-             f"• 최근 2분 5xx 비율 {pct(m.get('error_ratio_now_2m'))}, 기능 요청 {num(m.get('requests_now_2m'), 0)}건, up={num(m.get('up'), 0)}, p95={num((m.get('p95_latency_seconds_2m') or 0) * 1000, 1)}ms"]
-    for r in (m.get("requests_by_uri_status_window") or [])[:6]:
-        lines.append(f"  - uri={r.get('uri')} status={r.get('status')} exception={r.get('exception')} → {num(r.get('count'), 0)}")
+             f"• 구간: {ev.get('window', {}).get('start')} ~ {ev.get('window', {}).get('end')}"]
+    if "error_ratio_now_2m" in m or "requests_now_2m" in m:
+        lines.append(f"• 최근 2분 5xx 비율 {pct(m.get('error_ratio_now_2m'))}, 기능 요청 {num(m.get('requests_now_2m'), 0)}건, "
+                     f"up={num(m.get('up'), 0)}, p95={num((m.get('p95_latency_seconds_2m') or 0) * 1000, 1)}ms")
+        for r in (m.get("requests_by_uri_status_window") or [])[:6]:
+            lines.append(f"  - uri={r.get('uri')} status={r.get('status')} exception={r.get('exception')} → {num(r.get('count'), 0)}")
+    if m.get("deployments_available_of_desired"):
+        lines.append("• Deployment 준비/목표: " + ", ".join(f"{k} {v}" for k, v in m["deployments_available_of_desired"].items()))
+    restarts = {k: v for k, v in (m.get("pod_restarts_total") or {}).items() if v}
+    if restarts:
+        lines.append("• 누적 재시작: " + ", ".join(f"{k}={v:.0f}" for k, v in list(restarts.items())[:6]))
+    if ev.get("related_firing_alerts"):
+        lines.append("• 함께 울리는 경보: " + "; ".join(ev["related_firing_alerts"][:6]))
     lines.append(f"• 오류 로그 {num(lg.get('error_line_count_window'), 0)}줄 (구간 내)")
     for g in (lg.get("error_groups") or [])[:3]:
-        lines.append(f"  - {g.get('count')}× event={g.get('event')} path={g.get('http_path')} status={g.get('http_status')} `{g.get('message')}`")
+        meta = " ".join(f"{k}={g.get(f)}" for k, f in (("event", "event"), ("path", "http_path"), ("status", "http_status"))
+                        if g.get(f) is not None)
+        lines.append(f"  - {g.get('count')}× {meta + ' ' if meta else ''}`{g.get('message')}`")
     ids = [t.get("trace_id") for t in (tr.get("error_traces") or [])[:3]]
-    lines.append(f"• 오류 trace: {', '.join(f'`{i}`' for i in ids) or '없음'}")
+    if tr.get("status"):
+        lines.append(f"• trace: {tr['status']}")
+    else:
+        lines.append(f"• 오류 trace: {', '.join(f'`{i}`' for i in ids) or '없음'}")
     if tr.get("log_trace_ids_sample"):
         lines.append(f"• 로그 trace_id 중 Tempo 검색 일치: {len(tr.get('log_trace_ids_found_in_tempo_search') or [])}/{len(tr.get('log_trace_ids_sample'))}")
     if inc.gaps:
         lines.append("• 수집하지 못한 자료: " + "; ".join(inc.gaps[:6]))
+    for n in (ev.get("notes") or [])[:3]:
+        lines.append(f"• 참고: {n}")
     c = inc.claude
     if c["fired"]:
         lines.append("• Claude 분석 요청 접수됨 → 이 스레드에 `[Claude 자동분석]` 답글 예정")
@@ -809,7 +951,7 @@ def durations(inc):
     rows = [
         ("감지 지연 (첫 오류→firing)", secs(t.get("first_error"), t.get("firing"))),
         ("  ├ 첫 오류→pending", secs(t.get("first_error"), t.get("pending"))),
-        ("  └ pending→firing (for: 1m)", secs(t.get("pending"), t.get("firing"))),
+        ("  └ pending→firing (규칙 for)", secs(t.get("pending"), t.get("firing"))),
         ("이벤트 전달·실행 대기 (firing→수신)", secs(t.get("firing"), t.get("am_received"))),
         ("Slack 최초 알림 (수신→게시)", secs(t.get("am_received"), t.get("slack_alert_posted"))),
         ("자료 수집 시간", secs(t.get("collect_start"), t.get("collect_end"))),
@@ -840,7 +982,9 @@ def timeline_text(inc):
         lines.append(f"Prometheus {inc.prom_build}: startsAt=firing 전환 시각, activeAt=pending 시작 시각(아래 검증값 참고)")
     p, f = inc.t.get("pending"), inc.t.get("firing")
     if p and f:
-        lines.append(f"검증: firing - pending = {secs(p, f)}s (for: 1m + 평가 주기 30s 내 오차면 startsAt=FiredAt 해석과 일치)")
+        rule = (inc.evidence or {}).get("alert_rule") or {}
+        fs = rule.get("for_seconds")
+        lines.append(f"검증: firing - pending = {secs(p, f)}s (규칙 for={fs}s + 평가 주기 내 오차면 startsAt=FiredAt 해석과 일치)")
     return "\n".join(lines)[:3900]
 
 
@@ -848,14 +992,30 @@ def timeline_text(inc):
 
 
 def get_or_create(alert):
+    """같은 경보(fingerprint)면 기존 사건, 같은 대상의 열린 사건이 묶음 시간 안에 있으면 거기에 붙인다.
+    반환: (사건, 새 사건 여부, 기존 사건에 새로 붙은 경보 여부)"""
     iid = make_incident_id(alert)
+    fp = alert.get("fingerprint", "")
+    labels = alert.get("labels", {})
+    key, _, _ = resolve_target(labels)
+    gkey = group_key_of(labels, key, fp)
     with INC_LOCK:
-        inc = INCIDENTS.get(iid)
-        created = inc is None
-        if created:
-            inc = Incident(iid, alert)
-            INCIDENTS[iid] = inc
-    return inc, created
+        if iid in INCIDENTS:
+            return INCIDENTS[iid], False, False
+        for inc in INCIDENTS.values():
+            if fp and fp in inc.alerts:
+                return inc, False, False
+        st = parse_ts(alert.get("startsAt")) or now_utc()
+        if alert.get("status") == "firing":
+            for inc in sorted(INCIDENTS.values(), key=lambda i: i.starts_at or now_utc(), reverse=True):
+                if (inc.group_key == gkey and not inc.resolved_posted
+                        and inc.status not in ("dropped_unverified",)
+                        and inc.starts_at and abs((st - inc.starts_at).total_seconds()) <= CFG["group_window_minutes"] * 60):
+                    inc.add_alert(alert)
+                    return inc, False, True
+        inc = Incident(iid, alert)
+        INCIDENTS[iid] = inc
+    return inc, True, False
 
 
 def recover_thread(inc):
@@ -863,13 +1023,16 @@ def recover_thread(inc):
     if inc.thread_ts:
         return
     try:
-        m = slack_find_incident_message(inc.id, (inc.starts_at or now_utc()) - timedelta(hours=1))
+        m = slack_find_incident_message(inc.id, (inc.starts_at or now_utc()) - timedelta(hours=1), inc.fingerprint)
     except SlackError as e:
         inc.gaps.append(f"기존 스레드 조회 실패: {e}")
         return
     if m:
         inc.thread_ts = m["ts"]
         md = m.get("metadata", {}).get("event_payload", {})
+        if md.get("incident_id") and md["incident_id"] != inc.id:
+            # 묶인 경보였던 경우: 원래 사건 id를 이어 써야 Claude 답글([Claude 자동분석] inc-…)을 찾을 수 있다
+            inc.id = md["incident_id"]
         if md.get("claude_fired"):
             inc.claude["fired"] = True
             inc.claude["result"] = "accepted(recovered)"
@@ -887,6 +1050,7 @@ def handle_firing(inc, received_at):
         jlog("duplicate_firing_ignored", incident_id=inc.id, reason="recovered_existing_thread")
         return
 
+    inc.seen_firing = True
     inc.mark("am_received", received_at, "실측: 수집기 시계(웹훅 수신)")
     inc.mark("firing", inc.starts_at, "Alertmanager startsAt(Prometheus가 보낸 firing 시각)")
     # Prometheus에서 실제 firing인지 검증 + activeAt(pending 시작)·버전 확보
@@ -937,13 +1101,57 @@ def handle_firing(inc, received_at):
             jlog("slack_evidence_failed", incident_id=inc.id, error=str(e))
 
 
+def handle_attached_firing(inc, alert):
+    """같은 대상의 열린 사건에 새로 붙은 경보: 스레드에 한 줄만 남기고 Claude는 다시 부르지 않는다."""
+    fp = alert.get("fingerprint", "")
+    a = inc.alerts.get(fp)
+    if not a or a.get("announced"):
+        return
+    a["announced"] = True
+    jlog("alert_attached", incident_id=inc.id, alertname=a["alertname"], fingerprint=fp)
+    if not inc.thread_ts:
+        return
+    extra = " ".join(f"{k}={v}" for k, v in a["labels"].items())
+    try:
+        slack_post(f"➕ 추가 경보 *{a['alertname']}* {extra} — {redact(a['summary'], 200)}\n"
+                   f"(같은 대상 `{inc.target_key}`의 사건으로 묶음. Claude 분석은 다시 요청하지 않음)",
+                   thread_ts=inc.thread_ts)
+        slack_update(inc.thread_ts, header_text(inc, "firing"), metadata=inc.metadata())
+    except SlackError as e:
+        jlog("slack_attached_failed", incident_id=inc.id, error=str(e))
+
+
 def handle_resolved(inc, alert, received_at):
     if inc.resolved_posted:
         jlog("duplicate_resolved_ignored", incident_id=inc.id)
         return
+    fp = alert.get("fingerprint", "")
+    if fp not in inc.alerts:
+        inc.add_alert(alert)
+    a = inc.alerts[fp]
+    a["status"] = "resolved"
+    a["ends_at"] = parse_ts(alert.get("endsAt"))
     recover_thread(inc)
+    if not inc.seen_firing and not inc.thread_ts:
+        # 수집기 재시작 등으로 firing을 못 본 경보의 해제: 붙일 스레드가 없으면 채널에 새 글을 만들지 않는다
+        jlog("orphan_resolved_ignored", incident_id=inc.id, alertname=a["alertname"])
+        inc.resolved_posted = True
+        inc.timeline_posted = True
+        return
+    remaining = inc.open_alerts()
+    if remaining:
+        try:
+            if inc.thread_ts:
+                slack_post(f"↘️ 경보 해제 *{a['alertname']}* — 아직 해제 안 된 경보 {len(remaining)}개: "
+                           + ", ".join(sorted({inc.alerts[r]['alertname'] or '?' for r in remaining})),
+                           thread_ts=inc.thread_ts)
+        except SlackError as e:
+            jlog("slack_partial_resolved_failed", incident_id=inc.id, error=str(e))
+        return
     inc.mark("resolved_received", received_at, "실측: 수집기 시계(웹훅 수신)")
-    inc.mark("resolved", parse_ts(alert.get("endsAt")), "Alertmanager endsAt(Prometheus 해제 시각)")
+    ends = [x["ends_at"] for x in inc.alerts.values() if x.get("ends_at")]
+    inc.mark("resolved", max(ends) if ends else parse_ts(alert.get("endsAt")),
+             "Alertmanager endsAt(묶인 경보 중 마지막 해제 시각)")
     inc.status = "resolved"
     post_resolved(inc)
 
@@ -1020,15 +1228,20 @@ def worker():
         received_at, payload = EVENTS.get()
         try:
             for alert in payload.get("alerts", []):
-                an = alert.get("labels", {}).get("alertname")
-                if an not in CFG["allowed_alertnames"]:
+                lb = alert.get("labels", {})
+                an = lb.get("alertname")
+                if an not in CFG["allowed_alertnames"] and lb.get("desyp_incident") != "true":
                     jlog("alert_ignored", alertname=an)
                     continue
-                inc, _ = get_or_create(alert)
+                inc, created, attached = get_or_create(alert)
                 with inc.lock:
-                    inc.received_events.append({"status": alert.get("status"), "received_at": iso(received_at)})
+                    inc.received_events.append({"status": alert.get("status"), "alertname": an,
+                                                "received_at": iso(received_at)})
                     if alert.get("status") == "firing":
-                        handle_firing(inc, received_at)
+                        if attached or (not created and alert.get("fingerprint") != inc.fingerprint):
+                            handle_attached_firing(inc, alert)
+                        else:
+                            handle_firing(inc, received_at)
                     elif alert.get("status") == "resolved":
                         handle_resolved(inc, alert, received_at)
                         check_analysis(inc)

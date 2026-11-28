@@ -110,7 +110,7 @@ alertmanager:
 
   # alertmanager.config를 지정하면 차트 기본 설정 전체가 이 값으로 바뀐다.
   # 아래 global·inhibit_rules·기본 route(null)·Watchdog route는 차트 기본값을 그대로 옮긴 것이고,
-  # 추가한 부분은 incident-bridge route/receiver뿐이다. (적용 전 현재 설정과 diff 확인)
+  # 추가한 부분은 incident-bridge route 2개와 receiver뿐이다. (적용 전 현재 설정과 diff 확인)
   config:
     global:
       resolve_timeout: 5m
@@ -147,6 +147,15 @@ alertmanager:
         - receiver: 'null'
           matchers:
             - 'alertname = "Watchdog"'
+        # 실제 서비스 장애 판정 규칙(desyp_incident="true", k8s/monitoring/event-stack/prometheusrule-incidents.yaml)
+        # → incident-bridge. 같은 대상(desyp_target)의 경보를 한 묶음으로 보내고, bridge도 대상 기준으로 한 사건으로 묶는다.
+        - receiver: 'incident-bridge'
+          matchers:
+            - 'desyp_incident = "true"'
+          group_by: ['desyp_target']
+          group_wait: 5s
+          group_interval: 30s
+          repeat_interval: 4h
         # 합성 테스트 장애 → incident-bridge (Slack 알림·증거 수집·Claude 예약 작업 호출)
         # group_wait 5s: firing 후 전달 대기 최소화 / group_interval 30s: resolved 전달 지연(최대 30s) 축소
         - receiver: 'incident-bridge'

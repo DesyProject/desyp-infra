@@ -1,4 +1,4 @@
-# DesyP 이벤트 서비스 관측: event-api 지표 수집 + Grafana 대시보드
+# DesyP 이벤트 서비스 관측: event-api 지표 수집 + Grafana 대시보드 + 장애 판정 규칙
 # 적용: kubectl apply -k k8s/monitoring/event-stack   (platform apply 이후)
 # 대시보드 수정: gen_dashboard.py를 고친 뒤
 #   python3 gen_dashboard.py > dashboards/desyp-event-service.json
@@ -8,6 +8,8 @@ namespace: monitoring
 
 resources:
   - servicemonitor-event-api.yaml
+  # 장애 판정 규칙 → Alertmanager → incident-bridge (훈련용 규칙은 drill/에 따로 있음, 여기 넣지 않음)
+  - prometheusrule-incidents.yaml
 
 # Grafana sidecar가 grafana_dashboard=1 라벨의 ConfigMap을 대시보드로 자동 등록
 # (Grafana에 저장소가 없어도 Pod 재시작 후 유지됨)

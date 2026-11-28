@@ -38,10 +38,15 @@ Grafana → Dashboards → **DesyP 이벤트 서비스** (uid `desyp-event-servi
 기준이 없는 패널(처리량, 성공 비율, 상태 코드, Redis 스크립트 시간, JVM 힙, SQS 대기 수, DynamoDB WCU, ALB·CloudFront·WAF, CPU·메모리, 노드 수)은 정해진 정상 범위가 없어 색을 넣지 않았다. 장애가 났을 때 원인을 좁히는 참고용이다.
 
 - 운영값(event-api Pod 수, visibility timeout)이나 팀 기준이 바뀌면 `gen_dashboard.py`의 `ERR_5XX`·`P95`·`steps(...)` 값과 이 표를 같이 고친다.
-- 이 기준은 장애 자동 판정(Prometheus 경보 규칙)에도 같은 숫자로 쓸 예정이다.
+- 이 기준은 장애 자동 판정(`prometheusrule-incidents.yaml`)에도 같은 숫자로 쓴다. 바꿀 때 둘 다 고친다.
+
+## 장애 자동 판정
+
+`prometheusrule-incidents.yaml`이 위 표와 같은 숫자로 장애를 판정해 Slack `#장애알림`과 Claude 자동 분석으로 보낸다(경보 목록·흐름은 `../incident-bridge/README.md`). CloudWatch 신호(DLQ·DynamoDB·SQS 메시지 나이)는 Prometheus에 없어 자동 판정하지 않고 이 대시보드의 "유실·적체 신호" 줄로 본다. 훈련용 규칙은 `drill/`에 있으며 kustomization에 넣지 않는다.
 
 ## 구성
 
+- `prometheusrule-incidents.yaml`: 장애 판정 규칙(증상 기반) → Alertmanager → incident-bridge
 - `servicemonitor-event-api.yaml`: `event` namespace의 event-api Service(`http` 포트) 수집. 외부 경로는 `/api`만 라우팅하므로 `/actuator`는 외부에 노출되지 않음
 - `dashboards/desyp-event-service.json`: `gen_dashboard.py`로 생성. ConfigMap(`grafana_dashboard=1`)으로 등록되어 Grafana Pod가 재시작돼도 유지
 - CloudWatch 데이터 소스와 읽기 전용 IAM(Pod Identity)은 `environments/dev/platform/grafana-cloudwatch.tf`, `monitoring-values.yaml`

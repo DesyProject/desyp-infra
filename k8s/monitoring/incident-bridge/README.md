@@ -15,12 +15,40 @@ Prometheus(rule: sum by namespace,service) → Alertmanager(route synthetic="tru
   → resolved: 스레드에 복구 + 단계별 시각·소요 시간표
 ```
 
+## 실제 서비스 장애 자동 분석 (0.2.0)
+
+원인을 미리 나열하지 않고 **증상**으로 판정한다. 판정 규칙은 `k8s/monitoring/event-stack/prometheusrule-incidents.yaml`, 숫자 근거는 `event-stack/README.md` "패널별 목적과 임계값 근거"(대시보드와 같은 숫자).
+
+| 경보 | 판정 | 대상(desyp_target) |
+|---|---|---|
+| `DesypEventApiHigh5xxRate` | /api 5xx > 1%, 1분 지속 (2분 요청 20건 이상) | event/event-api |
+| `DesypEventApiHighLatencyP95` / `P99` | 응모 API p95 > 500ms / p99 > 1s, 1분 지속 | event/event-api |
+| `DesypEventApiDown` | event-api 지표 수집 끊김(전체 down 또는 대상 사라짐), 1분 지속 | event/event-api |
+| `DesypEventDeploymentReplicasUnavailable` | 준비 Pod < 목표 수, 2분 지속 | event/<deployment> |
+| `DesypEventPodRestarted` | 최근 5분 안에 재시작 | event/<서비스> 또는 event/namespace |
+| `DesypEventPodPendingTooLong` | Pending 2분 지속 | event/<서비스> 또는 event/namespace |
+
+- Alertmanager는 `desyp_incident="true"` 경보를 `desyp_target`별로 묶어 이 수집기로 보낸다.
+- 수집기는 같은 대상의 경보를 **30분(`GROUP_WINDOW_MINUTES`) 안이면 한 사건**으로 묶는다. 두 번째 경보부터는 스레드에 `➕ 추가 경보`만 남기고 Claude를 다시 부르지 않는다. 묶인 경보가 모두 해제되면 복구·시간표를 게시한다.
+- 수집 범위는 `targets.json`의 대상별 설정: HTTP 지표(event-api만), 대상별 추가 PromQL, Deployment 준비/목표, 함께 울리는 경보, event 로그(Spring 텍스트·JSON 모두 처리, 시각·숫자를 지워 같은 오류끼리 묶음).
+- event 서비스는 트레이스를 보내지 않는다(trace 없음으로 표시). SQS·DLQ·DynamoDB·MemoryDB·ALB는 CloudWatch에만 있어 수집기가 조회하지 않는다 → 대시보드에서 확인(분석 글에도 그렇게 안내).
+- event 로그는 Alloy가 **오류·경고·예외 줄만** Loki로 보낸다(초당 200줄 상한). 이벤트 트래픽의 정상 요청 로그로 Loki가 넘치지 않게 하기 위함.
+
+### 훈련 (실서비스에 장애를 내지 않고 끝까지 확인)
+
+```powershell
+kubectl apply -f k8s\monitoring\event-stack\drill\prometheusrule-drill.yaml
+# 약 1분 뒤 #장애알림에 [훈련] 스레드 → 증거 요약(실제 event 서비스 메트릭·로그) → [Claude 자동분석] 답글 확인
+kubectl delete -f k8s\monitoring\event-stack\drill\prometheusrule-drill.yaml
+# 삭제 후 해제·시간표 게시 확인
+```
+
 ## 구성 파일
 
 | 파일 | 내용 |
 |---|---|
 | `bridge.py` | 수집기 본체 (ConfigMap으로 마운트) |
-| `targets.json` | 알림 라벨(namespace/service) → PromQL·LogQL·TraceQL 대상 매핑 |
+| `targets.json` | 알림 라벨(desyp_target 또는 namespace/service) → 대상별 PromQL·LogQL·TraceQL·참고 문구 |
 | `kustomization.yaml` | ConfigMap 생성, Python 이미지 digest 고정, 설정값 |
 | `deployment.yaml` · `service.yaml` · `serviceaccount.yaml` | 실행 리소스 (K8s/AWS API 권한 없음) |
 | `claude-task-prompt.md` | Claude 예약 작업에 저장된 프롬프트 사본 |

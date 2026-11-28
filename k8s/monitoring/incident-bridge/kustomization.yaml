@@ -1,4 +1,5 @@
-# DesyP incident-bridge (합성 장애 → Slack 알림 · 증거 수집 · Claude 예약 작업 호출)
+# DesyP incident-bridge (장애 경보 → Slack 알림 · 증거 수집 · Claude 예약 작업 호출)
+# 받는 경보: ALLOWED_ALERTNAMES(합성 테스트) + desyp_incident="true" 라벨(k8s/monitoring/event-stack/prometheusrule-incidents.yaml)
 # 적용: kubectl apply -k infra/k8s/monitoring/incident-bridge
 # 사전 조건: monitoring namespace에 Secret incident-bridge-secrets (README 참고, Git에 넣지 않음)
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -26,6 +27,8 @@ configMapGenerator:
       - MAX_CLAUDE_FIRES_PER_HOUR=6
       - ANALYSIS_WAIT_MINUTES=20
       - REQUIRE_PROMETHEUS_VERIFY=true
+      # 같은 대상(desyp_target)의 경보를 한 사건으로 묶는 시간. Claude는 사건당 1번만 호출
+      - GROUP_WINDOW_MINUTES=30
 
 # 표준 라이브러리만 쓰므로 이미지 빌드 없이 공식 Python slim 이미지를 digest로 고정해 사용
 # python:3.13-slim (3.13.18-slim-trixie, 2026-11-24 빌드) multi-arch index digest
