@@ -32,6 +32,7 @@ Prometheus(rule: sum by namespace,service) → Alertmanager(route synthetic="tru
 - 수집기는 같은 대상의 경보를 **30분(`GROUP_WINDOW_MINUTES`) 안이면 한 사건**으로 묶는다. 두 번째 경보부터는 스레드에 `➕ 추가 경보`만 남기고 Claude를 다시 부르지 않는다. 묶인 경보가 모두 해제되면 복구·시간표를 게시한다.
 - 수집 범위는 `targets.json`의 대상별 설정: HTTP 지표(event-api만), 대상별 추가 PromQL, Deployment 준비/목표, 함께 울리는 경보, event 로그(Spring 텍스트·JSON 모두 처리, 시각·숫자를 지워 같은 오류끼리 묶음).
 - event 서비스는 트레이스를 보내지 않는다(trace 없음으로 표시). SQS·DLQ·DynamoDB·MemoryDB·ALB는 CloudWatch에만 있어 수집기가 조회하지 않는다 → 대시보드에서 확인(분석 글에도 그렇게 안내).
+- 재시작·대기 중인 컨테이너는 마지막 종료 사유·종료 코드(의미 설명 포함)·종료 시각·메모리 사용량/limit을 함께 수집한다(0.2.1). 로그·5xx로 첫 오류를 못 찾으면 마지막 종료 시각을 첫 이상 시각으로 쓴다.
 - event 로그는 Alloy가 **오류·경고·예외 줄만** Loki로 보낸다(초당 200줄 상한). 이벤트 트래픽의 정상 요청 로그로 Loki가 넘치지 않게 하기 위함.
 
 ### 훈련 (실서비스에 장애를 내지 않고 끝까지 확인)

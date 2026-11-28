@@ -30,7 +30,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KST = timezone(timedelta(hours=9))
-BRIDGE_VERSION = "0.2.0"
+BRIDGE_VERSION = "0.2.1"
 
 # ---------------------------------------------------------------- 설정
 
@@ -588,6 +588,79 @@ def normalize_message(msg):
     return t
 
 
+EXIT_CODE_MEANING = {
+    0: "정상 종료(프로세스가 스스로 끝남)",
+    1: "애플리케이션 오류로 종료",
+    137: "SIGKILL(128+9): 메모리 초과(OOMKilled)이거나, 종료 요청 후 유예 시간 안에 안 끝나 강제 종료",
+    139: "SIGSEGV(128+11): 프로세스 비정상 종료",
+    143: "SIGTERM(128+15): 외부 종료 요청을 받고 정상 종료 — kubectl·노드 정리·롤링 배포·liveness 실패 후 재시작 요청 등. "
+         "liveness 실패인지는 kubectl describe pod의 Events로만 구분 가능",
+}
+
+
+def collect_container_states(inc, ev, ns, end):
+    """재시작·대기 중인 컨테이너의 마지막 종료 사유·종료 코드·시각·메모리 사용량/limit (kube-state-metrics, cAdvisor)."""
+    lb = inc.labels
+    if lb.get("pod"):
+        pf = f', pod="{lb["pod"]}"'
+    elif lb.get("deployment"):
+        pf = f', pod=~"{lb["deployment"]}-.+"'
+    else:
+        pf = ""
+    rows = {}
+
+    def put(res, key, conv=lambda v: v):
+        for r in res:
+            m = r["metric"]
+            k = (m.get("pod"), m.get("container"))
+            rows.setdefault(k, {"pod": k[0], "container": k[1]})[key] = conv(r)
+
+    queries = [
+        ("last_terminated_reason", f'kube_pod_container_status_last_terminated_reason{{namespace="{ns}"{pf}}} == 1',
+         lambda r: r["metric"].get("reason")),
+        ("last_terminated_exit_code", f'kube_pod_container_status_last_terminated_exitcode{{namespace="{ns}"{pf}}}',
+         lambda r: int(float(r["value"][1]))),
+        ("last_terminated_at", f'kube_pod_container_status_last_terminated_timestamp{{namespace="{ns}"{pf}}}',
+         lambda r: iso(datetime.fromtimestamp(float(r["value"][1]), tz=timezone.utc))),
+        ("waiting_reason", f'kube_pod_container_status_waiting_reason{{namespace="{ns}"{pf}}} == 1',
+         lambda r: r["metric"].get("reason")),
+        ("restarts", f'kube_pod_container_status_restarts_total{{namespace="{ns}"{pf}}}',
+         lambda r: int(float(r["value"][1]))),
+    ]
+    for key, q, conv in queries:
+        try:
+            put(prom_query(q, end), key, conv)
+        except Exception as e:  # noqa: BLE001
+            inc.gaps.append(f"컨테이너 상태 {key} 조회 실패: {type(e).__name__}")
+    # 재시작했거나 대기 중인 컨테이너만 남긴다(정상 컨테이너 수십 개로 증거가 커지지 않게)
+    keep = {k: v for k, v in rows.items()
+            if v.get("restarts", 0) > 0 or v.get("waiting_reason") or v.get("last_terminated_reason")}
+    if not keep:
+        return
+    # Pod 이름은 소문자·숫자·'-'·'.'만 쓰므로 정규식 특수문자는 '.'뿐 (re.escape는 '-'까지 '\\-'로 바꿔 PromQL 문자열 오류가 남)
+    pods = "|".join(sorted({k[0].replace(".", "\\\\.") for k in keep if k[0]}))
+    try:
+        for r in prom_query(f'max by (pod, container) (container_memory_working_set_bytes{{namespace="{ns}", pod=~"{pods}", container!=""}})', end):
+            k = (r["metric"].get("pod"), r["metric"].get("container"))
+            if k in keep:
+                keep[k]["memory_working_set_mib"] = round(float(r["value"][1]) / 2**20, 1)
+        for r in prom_query(f'max by (pod, container) (kube_pod_container_resource_limits{{namespace="{ns}", pod=~"{pods}", resource="memory"}})', end):
+            k = (r["metric"].get("pod"), r["metric"].get("container"))
+            if k in keep:
+                keep[k]["memory_limit_mib"] = round(float(r["value"][1]) / 2**20, 1)
+    except Exception as e:  # noqa: BLE001
+        inc.gaps.append(f"컨테이너 메모리 조회 실패: {type(e).__name__}")
+    out = []
+    for v in keep.values():
+        code = v.get("last_terminated_exit_code")
+        if code is not None:
+            v["exit_code_meaning"] = EXIT_CODE_MEANING.get(code, "애플리케이션이 정한 종료 코드")
+        out.append(v)
+    ev["container_states"] = out[:10]
+    if not any("last_terminated_exit_code" in v for v in out) and any(v.get("restarts") for v in out):
+        inc.gaps.append("종료 코드 지표 없음(kube-state-metrics 버전) → kubectl describe pod로 확인")
+
+
 def collect_evidence(inc):
     tgt = inc.target
     end = now_utc()
@@ -617,7 +690,8 @@ def collect_evidence(inc):
         queries = {
             "error_ratio_now_2m": f'sum(increase(http_server_requests_seconds_count{{{sel}, uri=~"{func}", status=~"5.."}}[2m])) / sum(increase(http_server_requests_seconds_count{{{sel}, uri=~"{func}"}}[2m]))',
             "requests_now_2m": f'sum(increase(http_server_requests_seconds_count{{{sel}, uri=~"{func}"}}[2m]))',
-            "up": f"min(up{{{sel}}})",
+            "up_targets_up": f"sum(up{{{sel}}})",
+        "up_targets_total": f"count(up{{{sel}}})",
             "p95_latency_seconds_2m": f'histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{{{sel}, uri=~"{func}"}}[2m])))',
         }
         for k, q in queries.items():
@@ -671,6 +745,8 @@ def collect_evidence(inc):
                 for r in spec}
         except Exception as e:  # noqa: BLE001
             inc.gaps.append(f"Deployment 상태 조회 실패: {type(e).__name__}")
+    if ns:
+        collect_container_states(inc, ev, ns, end)
     # 같은 시각에 함께 울리는 장애 경보 (원인 범위를 좁히는 데 사용)
     try:
         res = prom_query('ALERTS{alertstate="firing", desyp_incident="true"}', end)
@@ -893,7 +969,8 @@ def evidence_text(inc):
              f"• 구간: {ev.get('window', {}).get('start')} ~ {ev.get('window', {}).get('end')}"]
     if "error_ratio_now_2m" in m or "requests_now_2m" in m:
         lines.append(f"• 최근 2분 5xx 비율 {pct(m.get('error_ratio_now_2m'))}, 기능 요청 {num(m.get('requests_now_2m'), 0)}건, "
-                     f"up={num(m.get('up'), 0)}, p95={num((m.get('p95_latency_seconds_2m') or 0) * 1000, 1)}ms")
+                     f"수집 대상 up {num(m.get('up_targets_up'), 0)}/{num(m.get('up_targets_total'), 0)}, "
+                     f"p95={num((m.get('p95_latency_seconds_2m') or 0) * 1000, 1)}ms")
         for r in (m.get("requests_by_uri_status_window") or [])[:6]:
             lines.append(f"  - uri={r.get('uri')} status={r.get('status')} exception={r.get('exception')} → {num(r.get('count'), 0)}")
     if m.get("deployments_available_of_desired"):
@@ -901,6 +978,16 @@ def evidence_text(inc):
     restarts = {k: v for k, v in (m.get("pod_restarts_total") or {}).items() if v}
     if restarts:
         lines.append("• 누적 재시작: " + ", ".join(f"{k}={v:.0f}" for k, v in list(restarts.items())[:6]))
+    for c in (ev.get("container_states") or [])[:4]:
+        parts = [f"{c.get('pod')}/{c.get('container')}"]
+        if c.get("last_terminated_reason") or c.get("last_terminated_exit_code") is not None:
+            parts.append(f"마지막 종료 {c.get('last_terminated_reason') or '?'} exit={c.get('last_terminated_exit_code', '?')}"
+                         + (f" ({c['last_terminated_at']})" if c.get("last_terminated_at") else ""))
+        if c.get("waiting_reason"):
+            parts.append(f"대기 {c['waiting_reason']}")
+        if c.get("memory_working_set_mib") is not None:
+            parts.append(f"메모리 {c['memory_working_set_mib']}MiB/{c.get('memory_limit_mib', '?')}MiB")
+        lines.append("• 컨테이너: " + " · ".join(parts))
     if ev.get("related_firing_alerts"):
         lines.append("• 함께 울리는 경보: " + "; ".join(ev["related_firing_alerts"][:6]))
     lines.append(f"• 오류 로그 {num(lg.get('error_line_count_window'), 0)}줄 (구간 내)")
@@ -1089,6 +1176,13 @@ def handle_firing(inc, received_at):
                                    inc.t.get("pending") or inc.starts_at or now_utc())
         inc.mark("first_error", fe, src)
     inc.evidence = collect_evidence(inc)
+    # 로그·5xx로 첫 오류를 못 찾았으면(재시작 경보 등) 컨테이너 마지막 종료 시각을 첫 이상 시각으로 쓴다
+    if "first_error" not in inc.t:
+        ts = [parse_ts(c.get("last_terminated_at")) for c in (inc.evidence or {}).get("container_states") or []
+              if c.get("last_terminated_at") and (not inc.labels.get("pod") or c.get("pod") == inc.labels.get("pod"))]
+        ts = [t for t in ts if t]
+        if ts:
+            inc.mark("first_error", max(ts), "실측: kube-state-metrics 컨테이너 마지막 종료 시각")
     inc.mark("collect_end", now_utc(), "실측: 수집기 시계")
 
     inc.status = "analysis_requested"

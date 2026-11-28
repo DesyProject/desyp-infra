@@ -14,10 +14,15 @@ service:
   enabled: true
   type: ClusterIP
 
-# 권한: Pod 목록·로그 읽기만. event namespace는 이벤트 플랫폼이 만들고 지우므로(모니터링보다 늦게 생기거나 먼저 사라짐)
-# namespace별 Role 대신 ClusterRole로 둔다. 실제로 읽는 namespace는 아래 discovery의 names로 제한.
+# 최소 권한: desyp-test·event namespace에 Role/RoleBinding만 생성 (Pod 목록·로그 읽기)
+# - event namespace가 먼저 있어야 함: bootstrap-all.sh는 Event Platform 배포 뒤에 모니터링을 설치하므로 순서가 맞음
+# - ClusterRole 방식(namespaces 비움)은 차트 1.12.1 rbac.yaml이 rules와 clusterRules: []를 이어 붙여
+#   YAML 오류가 나고, clusterRules를 빼면 차트 기본(클러스터 전체 조회) 권한이 붙어서 쓰지 않음
 rbac:
   create: true
+  namespaces:
+    - desyp-test
+    - event
   rules:
     - apiGroups: [""]
       resources: ["pods", "pods/log"]
