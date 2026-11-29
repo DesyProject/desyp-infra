@@ -64,6 +64,17 @@ grafana:
   ingress:
     enabled: false
 
+  # 팀 공유 주소(k8s/monitoring/grafana-share, IP 제한 ALB, HTTP)에서 로그인 없이 대시보드를 보기 위한 설정
+  # 익명 사용자는 보기 전용(Viewer). 공유 주소에서는 로그인하지 말 것(HTTP라 비밀번호가 암호화되지 않음).
+  # 관리자 작업은 port-forward(localhost)로만.
+  grafana.ini:
+    auth.anonymous:
+      enabled: true
+      org_name: Main Org.
+      org_role: Viewer
+    users:
+      viewers_can_edit: false
+
   persistence:
     enabled: false
 

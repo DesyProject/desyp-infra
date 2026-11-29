@@ -135,12 +135,17 @@ kubectl delete ingress event-api-edge \
   --namespace event \
   --ignore-not-found
 
+# Grafana 팀 공유 ALB(있을 때만). 남아 있으면 VPC 삭제가 막힘
+kubectl delete ingress grafana-share \
+  --namespace monitoring \
+  --ignore-not-found
+
 alb_deadline=$((SECONDS + 600))
 
 while (( SECONDS < alb_deadline )); do
   remaining_albs=0
 
-  for alb_name in desyp-dev-event-api desyp-dev-event-edge; do
+  for alb_name in desyp-dev-event-api desyp-dev-event-edge desyp-dev-grafana; do
     if aws elbv2 describe-load-balancers \
       --profile "$AWS_PROFILE" \
       --region "$AWS_REGION" \
@@ -156,7 +161,7 @@ while (( SECONDS < alb_deadline )); do
   sleep 10
 done
 
-for alb_name in desyp-dev-event-api desyp-dev-event-edge; do
+for alb_name in desyp-dev-event-api desyp-dev-event-edge desyp-dev-grafana; do
   if aws elbv2 describe-load-balancers \
     --profile "$AWS_PROFILE" \
     --region "$AWS_REGION" \
