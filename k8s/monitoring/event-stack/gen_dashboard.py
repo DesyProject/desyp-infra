@@ -57,6 +57,8 @@ class Line:
 
 def prom(expr, legend="", instant=False):
     t = {"datasource": PROM, "expr": expr, "legendFormat": legend, "range": not instant, "instant": instant}
+    if "[10s]" in expr:
+        t["interval"] = "1s"  # 1초 수집 지표는 1초 간격으로 그려야 순간 피크가 빠지지 않음
     return t
 
 
@@ -121,8 +123,13 @@ ZERO = steps((None, "green"), (1, "red"))
 # ------------------------------------------------------------------ 1. 응모 API
 row("응모 API (event-api) — 앱 지표")
 L = Line(5)
-L.add(stat("응모 처리량", [prom(f'sum(rate(desyp_entry_requests_total{{namespace="{NS}"}}[1m]))')], "reqps",
-           "결과와 무관한 전체 응모 요청 수/초"), 4)
+L.add(stat("응모 초당 요청 (지금 / 1초 최대)", [
+    prom(f'sum(irate(desyp_entry_requests_total{{namespace="{NS}"}}[10s]))', "지금"),
+    prom(f'max_over_time(sum(irate(desyp_entry_requests_total{{namespace="{NS}"}}[10s]))[$__range:1s])', "1초 최대", instant=True),
+], "reqps",
+    "결과와 무관한 전체 응모 요청 수. event-api 지표를 1초마다 수집하므로 1초 단위 값. "
+    "1초 최대 = 지금 화면 시간 범위(오른쪽 위) 안에서 요청이 가장 많았던 1초. "
+    "Pod마다 수집 시점이 조금씩 달라 ±1초 오차가 있음. 정확한 값은 이벤트 뒤 ALB 접근 로그(scripts/alb-peak.py)로 확인"), 4)
 L.add(stat("응모 성공(created) 비율", [prom(
     f'sum(rate(desyp_entry_requests_total{{namespace="{NS}",outcome="created"}}[1m])) / sum(rate(desyp_entry_requests_total{{namespace="{NS}"}}[1m]))')],
     "percentunit", "rate_limited·closed·replayed는 실패가 아니라 정책 결과", decimals=1), 4)
@@ -143,7 +150,7 @@ L.add(stat("event-api 준비 Pod", [prom(
 L.end()
 
 L = Line(8)
-L.add(ts("응모 결과별 처리량", [prom(f'sum by (outcome) (rate(desyp_entry_requests_total{{namespace="{NS}"}}[1m]))',
+L.add(ts("응모 결과별 초당 요청 (1초 단위)", [prom(f'sum by (outcome) (irate(desyp_entry_requests_total{{namespace="{NS}"}}[10s]))',
                                    "{{outcome}}")], "reqps",
          "created(접수) / replayed(재요청) / rate_limited / closed(기간 외) / invalid / error", stack=True), 8)
 L.add(ts("응모 API 응답 시간", [
@@ -153,7 +160,7 @@ L.add(ts("응모 API 응답 시간", [
 ], "s", "주황 점선 500ms = p95 기준, 빨간 점선 1s = p99 기준 (팀 부하 테스트 기준)",
     lines=[(0.5, "orange"), (1, "red")]), 8)
 L.add(ts("HTTP 상태 코드별 (/api)", [prom(
-    f'sum by (status) (rate(http_server_requests_seconds_count{{namespace="{NS}",uri=~"/api/.*"}}[1m]))', "{{status}}")],
+    f'sum by (status) (irate(http_server_requests_seconds_count{{namespace="{NS}",uri=~"/api/.*"}}[10s]))', "{{status}}")],
     "reqps", stack=True), 8)
 L.end()
 
@@ -163,7 +170,7 @@ L.add(ts("Redis(MemoryDB) 응모 스크립트 시간", [
     prom(f'histogram_quantile(0.99, sum by (le) (rate(desyp_entry_redis_script_seconds_bucket{{namespace="{NS}"}}[1m])))', "p99"),
 ], "s"), 8)
 L.add(ts("event-api Pod별 처리량", [prom(
-    f'sum by (pod) (rate(http_server_requests_seconds_count{{namespace="{NS}",uri=~"/api/.*"}}[1m]))', "{{pod}}")],
+    f'sum by (pod) (irate(http_server_requests_seconds_count{{namespace="{NS}",uri=~"/api/.*"}}[10s]))', "{{pod}}")],
     "reqps", "Pod 간 부하 분산 확인"), 8)
 L.add(ts("JVM 힙 사용량", [
     prom(f'sum by (pod) (jvm_memory_used_bytes{{namespace="{NS}",area="heap"}})', "heap {{pod}}"),
@@ -273,7 +280,7 @@ dashboard = {
     "schemaVersion": 39,
     "version": 1,
     "editable": True,
-    "refresh": "10s",
+    "refresh": "5s",
     "time": {"from": "now-30m", "to": "now"},
     "panels": _panels,
     "templating": {"list": []},

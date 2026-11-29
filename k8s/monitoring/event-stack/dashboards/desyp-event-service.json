@@ -9,7 +9,7 @@
  "schemaVersion": 39,
  "version": 1,
  "editable": true,
- "refresh": "10s",
+ "refresh": "5s",
  "time": {
   "from": "now-30m",
   "to": "now"
@@ -31,8 +31,8 @@
   {
    "type": "stat",
    "id": 2,
-   "title": "응모 처리량",
-   "description": "결과와 무관한 전체 응모 요청 수/초",
+   "title": "응모 초당 요청 (지금 / 1초 최대)",
+   "description": "결과와 무관한 전체 응모 요청 수. event-api 지표를 1초마다 수집하므로 1초 단위 값. 1초 최대 = 지금 화면 시간 범위(오른쪽 위) 안에서 요청이 가장 많았던 1초. Pod마다 수집 시점이 조금씩 달라 ±1초 오차가 있음. 정확한 값은 이벤트 뒤 ALB 접근 로그(scripts/alb-peak.py)로 확인",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -43,11 +43,24 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "sum(rate(desyp_entry_requests_total{namespace=\"event\"}[1m]))",
-     "legendFormat": "",
+     "expr": "sum(irate(desyp_entry_requests_total{namespace=\"event\"}[10s]))",
+     "legendFormat": "지금",
      "range": true,
      "instant": false,
+     "interval": "1s",
      "refId": "A"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "max_over_time(sum(irate(desyp_entry_requests_total{namespace=\"event\"}[10s]))[$__range:1s])",
+     "legendFormat": "1초 최대",
+     "range": false,
+     "instant": true,
+     "interval": "1s",
+     "refId": "B"
     }
    ],
    "fieldConfig": {
@@ -418,7 +431,7 @@
   {
    "type": "timeseries",
    "id": 8,
-   "title": "응모 결과별 처리량",
+   "title": "응모 결과별 초당 요청 (1초 단위)",
    "description": "created(접수) / replayed(재요청) / rate_limited / closed(기간 외) / invalid / error",
    "datasource": {
     "type": "prometheus",
@@ -430,10 +443,11 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "sum by (outcome) (rate(desyp_entry_requests_total{namespace=\"event\"}[1m]))",
+     "expr": "sum by (outcome) (irate(desyp_entry_requests_total{namespace=\"event\"}[10s]))",
      "legendFormat": "{{outcome}}",
      "range": true,
      "instant": false,
+     "interval": "1s",
      "refId": "A"
     }
    ],
@@ -594,10 +608,11 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "sum by (status) (rate(http_server_requests_seconds_count{namespace=\"event\",uri=~\"/api/.*\"}[1m]))",
+     "expr": "sum by (status) (irate(http_server_requests_seconds_count{namespace=\"event\",uri=~\"/api/.*\"}[10s]))",
      "legendFormat": "{{status}}",
      "range": true,
      "instant": false,
+     "interval": "1s",
      "refId": "A"
     }
    ],
@@ -727,10 +742,11 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "sum by (pod) (rate(http_server_requests_seconds_count{namespace=\"event\",uri=~\"/api/.*\"}[1m]))",
+     "expr": "sum by (pod) (irate(http_server_requests_seconds_count{namespace=\"event\",uri=~\"/api/.*\"}[10s]))",
      "legendFormat": "{{pod}}",
      "range": true,
      "instant": false,
+     "interval": "1s",
      "refId": "A"
     }
    ],

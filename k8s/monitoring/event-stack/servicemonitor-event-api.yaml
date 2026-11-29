@@ -18,5 +18,7 @@ spec:
   endpoints:
     - port: http
       path: /actuator/prometheus
-      interval: 15s
-      scrapeTimeout: 10s
+      # 1초마다 수집: 대시보드에서 1초 단위 응모 피크를 실시간으로 보기 위함
+      # (event-api Pod 3개 × 1회/초. 응답이 1초를 넘으면 그 회차만 건너뜀 — 카운터라 다음 수집에서 따라잡음)
+      interval: 1s
+      scrapeTimeout: 1s

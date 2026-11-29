@@ -351,6 +351,18 @@ kubectl rollout status deployment/incident-bridge \
   --namespace monitoring \
   --timeout=180s
 
+log "이벤트 ALB 접근 로그 켜기"
+
+# 버킷은 platform Terraform(alb-access-logs.tf)이 만들므로 platform 다음에 켬.
+# edge 단계(bootstrap-edge.sh)가 ingress를 다시 적용하면 로그 설정이 빠지므로 이 단계를 다시 실행할 것.
+alb_log_bucket="$(terraform -chdir="$PROJECT_ROOT/environments/dev/platform" output -raw alb_log_bucket)"
+if kubectl get ingress event-api-edge --namespace event >/dev/null 2>&1; then
+  kubectl annotate ingress event-api-edge \
+    --namespace event \
+    --overwrite \
+    "alb.ingress.kubernetes.io/load-balancer-attributes=deletion_protection.enabled=false,idle_timeout.timeout_seconds=60,access_logs.s3.enabled=true,access_logs.s3.bucket=${alb_log_bucket},access_logs.s3.prefix=event-edge"
+fi
+
 log "최종 검증"
 
 kubectl get nodes -o wide
