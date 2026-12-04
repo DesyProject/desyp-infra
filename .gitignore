@@ -25,9 +25,15 @@ terraform.rc
 *.key
 kubeconfig*
 
+environments/dev/event.env
+
 # OS / 에디터
 .DS_Store
 Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# Python
+__pycache__/
+*.pyc

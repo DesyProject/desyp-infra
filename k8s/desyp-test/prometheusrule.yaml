@@ -1,0 +1,40 @@
+# 합성 테스트 전용 알림 규칙.
+# 대상 메트릭: Spring Boot 기본 계측 http.server.requests
+#   → Prometheus 이름 http_server_requests_seconds_count (라벨: uri, status, method, outcome, exception ...)
+# 기능 요청만 대상: uri="/" 또는 uri="/error" (actuator 경로는 분모·분자 모두 제외)
+# namespace·service 라벨은 ServiceMonitor 수집 시 Prometheus가 부여
+# sum by (namespace, service): 알림에 namespace·service 라벨을 남겨 incident-bridge가 수집 대상을 정확히 찾게 함
+#   (Alertmanager route: synthetic="true" + alertname → incident-bridge, platform/monitoring-values.yaml)
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: desyp-observability-test
+  namespace: desyp-test
+  labels:
+    release: monitoring
+    app.kubernetes.io/name: desyp-observability-test
+    desyp.kr/synthetic: "true"
+spec:
+  groups:
+    - name: desyp-synthetic-test
+      rules:
+        - alert: DesypSyntheticHigh5xxRate
+          expr: |
+            (
+              sum by (namespace, service) (increase(http_server_requests_seconds_count{namespace="desyp-test", service="desyp-observability-test", uri=~"/|/error", status=~"5.."}[2m]))
+              /
+              sum by (namespace, service) (increase(http_server_requests_seconds_count{namespace="desyp-test", service="desyp-observability-test", uri=~"/|/error"}[2m]))
+            ) > 0.2
+            and on (namespace, service)
+            sum by (namespace, service) (increase(http_server_requests_seconds_count{namespace="desyp-test", service="desyp-observability-test", uri=~"/|/error"}[2m])) >= 10
+          for: 1m
+          labels:
+            severity: warning
+            synthetic: "true"
+          annotations:
+            summary: "[SYNTHETIC TEST] desyp-observability-test 5xx 비율 20% 초과"
+            description: >-
+              합성 테스트 알림입니다. 실제 서비스 장애가 아닙니다.
+              desyp-test의 desyp-observability-test에서 최근 2분간 기능 요청(/, /error)의
+              HTTP 5xx 비율이 20%를 넘었고 기능 요청이 10건 이상입니다.
+              의도적인 /error 호출에 의해 발생한 것으로 예상됩니다.

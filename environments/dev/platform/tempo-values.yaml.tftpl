@@ -1,5 +1,9 @@
 replicas: 1
 
+# 고정 노드 그룹(EKS managed node group, role=general)에 배치
+nodeSelector:
+  role: general
+
 serviceAccount:
   create: true
   name: tempo
@@ -31,7 +35,7 @@ tempo:
 
   resources:
     requests:
-      cpu: 200m
+      cpu: 100m
       memory: 512Mi
     limits:
       cpu: "1"

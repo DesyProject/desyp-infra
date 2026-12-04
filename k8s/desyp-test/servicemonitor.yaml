@@ -1,0 +1,23 @@
+# release=monitoring: kube-prometheus-stack(release 이름 monitoring)의 기본 선택 조건에 맞춤
+# 실제 Prometheus가 이 ServiceMonitor를 선택하는지는 적용 후 Targets 화면에서 확인 필요
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: desyp-observability-test
+  namespace: desyp-test
+  labels:
+    release: monitoring
+    app.kubernetes.io/name: desyp-observability-test
+    desyp.kr/synthetic: "true"
+spec:
+  namespaceSelector:
+    matchNames:
+      - desyp-test
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: desyp-observability-test
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: 15s
+      scrapeTimeout: 10s

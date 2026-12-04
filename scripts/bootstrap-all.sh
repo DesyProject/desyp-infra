@@ -5,6 +5,14 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$PROJECT_ROOT/scripts/lib/bootstrap-common.sh"
 
+EVENT_CONFIG_FILE="${EVENT_CONFIG_FILE:-$PROJECT_ROOT/environments/dev/event.env}"
+
+if [[ -f "$EVENT_CONFIG_FILE" ]]; then
+  set -a
+  source "$EVENT_CONFIG_FILE"
+  set +a
+fi
+
 WORKER_ROOT="${WORKER_ROOT:-${APP_ROOT:-$HOME/event-project}}"
 EVENT_API_ROOT="${EVENT_API_ROOT:-$HOME/desyp-entry}"
 AWS_PROFILE="${AWS_PROFILE:-event-dev}"
@@ -17,6 +25,8 @@ EVENT_START_AT="${EVENT_START_AT:-}"
 EVENT_END_AT="${EVENT_END_AT:-}"
 EVENT_WINNING_NUMBERS="${EVENT_WINNING_NUMBERS:-}"
 EVENT_ALLOWED_ORIGINS="${EVENT_ALLOWED_ORIGINS:-https://www.desyp.site,https://desyp.site}"
+ENABLE_CUSTOM_DOMAIN="${ENABLE_CUSTOM_DOMAIN:-false}"
+CUSTOM_DOMAIN_NAME="${CUSTOM_DOMAIN_NAME:-event-api.desyp.site}"
 
 validate_winning_numbers() {
   local raw="$1"
@@ -46,6 +56,7 @@ for file in \
   "$PROJECT_ROOT/scripts/bootstrap-alb-controller.sh" \
   "$PROJECT_ROOT/scripts/bootstrap-metrics-server.sh" \
   "$PROJECT_ROOT/scripts/bootstrap-event-platform.sh" \
+  "$PROJECT_ROOT/scripts/bootstrap-dns.sh" \
   "$PROJECT_ROOT/scripts/bootstrap-edge.sh"
 do
   [[ -f "$file" ]] || die "필수 파일이 없습니다: $file"
@@ -60,6 +71,13 @@ done
 
 validate_winning_numbers "$EVENT_WINNING_NUMBERS" || \
   die "EVENT_WINNING_NUMBERS는 1을 포함한 서로 다른 양의 정수 18개여야 합니다."
+
+[[ "$ENABLE_CUSTOM_DOMAIN" =~ ^(true|false)$ ]] || \
+  die "ENABLE_CUSTOM_DOMAIN은 true 또는 false여야 합니다."
+
+if [[ "$ENABLE_CUSTOM_DOMAIN" == "true" ]]; then
+  [[ -n "$CUSTOM_DOMAIN_NAME" ]] || die "CUSTOM_DOMAIN_NAME이 필요합니다."
+fi
 
 resolve_image_tag() {
   local repository="$1"
@@ -112,6 +130,14 @@ docker version >/dev/null
 export AWS_PROFILE
 export AWS_REGION
 export AWS_DEFAULT_REGION="$AWS_REGION"
+
+if [[ "$ENABLE_CUSTOM_DOMAIN" == "true" ]]; then
+  log "Custom domain 인증서 구성"
+
+  CUSTOM_DOMAIN_NAME="$CUSTOM_DOMAIN_NAME" \
+  AUTO_APPROVE="${AUTO_APPROVE:-false}" \
+  bash "$PROJECT_ROOT/scripts/bootstrap-dns.sh"
+fi
 
 terraform_apply_root \
   network \
@@ -306,7 +332,36 @@ bash "$PROJECT_ROOT/scripts/bootstrap-event-platform.sh"
 log "CloudFront 외부 요청 경로 구성"
 
 EXPECTED_CONTEXT="$EXPECTED_CONTEXT" \
+ENABLE_CUSTOM_DOMAIN="$ENABLE_CUSTOM_DOMAIN" \
+CUSTOM_DOMAIN_NAME="$CUSTOM_DOMAIN_NAME" \
+AUTO_APPROVE="${AUTO_APPROVE:-false}" \
 bash "$PROJECT_ROOT/scripts/bootstrap-edge.sh"
+
+log "모니터링·장애 자동분석 설치"
+
+# 사전 조건: Secrets Manager desyp/dev/incident-bridge (Slack 봇 토큰, Claude 예약 작업 Fire URL·토큰)
+terraform_apply_root \
+  platform \
+  "$PROJECT_ROOT/environments/dev/platform"
+
+kubectl apply --filename "$PROJECT_ROOT/k8s/desyp-test/"
+kubectl apply --kustomize "$PROJECT_ROOT/k8s/monitoring/incident-bridge"
+kubectl apply --kustomize "$PROJECT_ROOT/k8s/monitoring/event-stack"
+kubectl rollout status deployment/incident-bridge \
+  --namespace monitoring \
+  --timeout=180s
+
+log "이벤트 ALB 접근 로그 켜기"
+
+# 버킷은 platform Terraform(alb-access-logs.tf)이 만들므로 platform 다음에 켬.
+# edge 단계(bootstrap-edge.sh)가 ingress를 다시 적용하면 로그 설정이 빠지므로 이 단계를 다시 실행할 것.
+alb_log_bucket="$(terraform -chdir="$PROJECT_ROOT/environments/dev/platform" output -raw alb_log_bucket)"
+if kubectl get ingress event-api-edge --namespace event >/dev/null 2>&1; then
+  kubectl annotate ingress event-api-edge \
+    --namespace event \
+    --overwrite \
+    "alb.ingress.kubernetes.io/load-balancer-attributes=deletion_protection.enabled=false,idle_timeout.timeout_seconds=60,access_logs.s3.enabled=true,access_logs.s3.bucket=${alb_log_bucket},access_logs.s3.prefix=event-edge"
+fi
 
 log "최종 검증"
 

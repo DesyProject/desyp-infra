@@ -1,0 +1,9 @@
+# 기존에 수동 생성된 desyp-test namespace를 선언적으로 기록
+# (적용 시 기존 namespace에 이 정의가 반영되며, 내부 리소스·alloy-log-smoke Pod는 영향 없음)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: desyp-test
+  labels:
+    app.kubernetes.io/part-of: desyp-observability-test
+    desyp.kr/purpose: synthetic-test
