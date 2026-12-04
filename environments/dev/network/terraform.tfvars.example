@@ -1,1 +1,4 @@
-﻿enable_nat_gateway = false
+cluster_name             = "desyp-dev-eks"
+enable_nat_gateway       = true
+enable_gateway_endpoints = true
+enable_sqs_vpc_endpoint  = false

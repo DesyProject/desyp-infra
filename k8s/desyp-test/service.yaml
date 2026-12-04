@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: desyp-observability-test
+  namespace: desyp-test
+  labels:
+    app.kubernetes.io/name: desyp-observability-test
+    app.kubernetes.io/part-of: desyp-observability-test
+    desyp.kr/synthetic: "true"
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: desyp-observability-test
+  ports:
+    # ServiceMonitor의 endpoints.port가 이 이름(http)을 참조
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

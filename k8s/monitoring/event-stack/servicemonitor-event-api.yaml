@@ -1,0 +1,24 @@
+# event-api(desyp-entry)의 /actuator/prometheus 수집
+# - 앱은 이미 micrometer-registry-prometheus + exposure(health,info,prometheus)를 포함
+# - 외부 경로(CloudFront→ALB)는 /api만 라우팅하므로 /actuator는 외부에 노출되지 않음
+# - event-api NetworkPolicy는 VPC CIDR(10.0.0.0/16)에서 8080 허용 → Prometheus Pod IP(VPC CNI) 포함
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: event-api
+  labels:
+    release: monitoring
+spec:
+  namespaceSelector:
+    matchNames:
+      - event
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: event-api
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      # 1초마다 수집: 대시보드에서 1초 단위 응모 피크를 실시간으로 보기 위함
+      # (event-api Pod 3개 × 1회/초. 응답이 1초를 넘으면 그 회차만 건너뜀 — 카운터라 다음 수집에서 따라잡음)
+      interval: 1s
+      scrapeTimeout: 1s

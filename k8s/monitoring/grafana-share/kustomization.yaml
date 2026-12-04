@@ -1,0 +1,7 @@
+# Grafana 팀 공유 주소 (IP 제한 ALB, 보기 전용). bootstrap에는 넣지 않음: 필요할 때만 켬
+# 켜기: kubectl apply -k k8s/monitoring/grafana-share
+# 끄기: kubectl delete -k k8s/monitoring/grafana-share  (destroy-all-safe.sh도 클러스터 삭제 전에 지움)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ingress.yaml

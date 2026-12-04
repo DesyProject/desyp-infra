@@ -1,0 +1,6 @@
+apiVersion: v2
+name: event-stack
+description: DESYP event API, Redis Stream relay, and SQS writer
+type: application
+version: 0.1.0
+appVersion: "034e1c3ec703"

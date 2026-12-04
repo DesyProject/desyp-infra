@@ -1,0 +1,35 @@
+# 자동 분석 훈련용 규칙 — kustomization에 넣지 않는다. 훈련할 때만 직접 적용하고 끝나면 지운다.
+#
+#   kubectl apply -f k8s/monitoring/event-stack/drill/prometheusrule-drill.yaml
+#   (Slack 스레드에 증거 요약 → Claude 분석까지 확인)
+#   kubectl delete -f k8s/monitoring/event-stack/drill/prometheusrule-drill.yaml
+#
+# 실서비스에 장애를 내지 않고, event-api 대상 이름표를 붙인 "항상 울리는" 경보로
+# 판정 → Alertmanager → incident-bridge → 실제 event 서비스의 메트릭·로그 수집 → Slack → Claude 분석
+# 전 과정을 끝까지 확인한다. drill="true" 라벨 때문에 Slack 글과 Claude 분석에 [훈련] 표시가 붙는다.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: desyp-event-incident-drill
+  namespace: monitoring
+  labels:
+    release: monitoring
+    app.kubernetes.io/name: desyp-event-incident-drill
+    app.kubernetes.io/part-of: desyp-incident-automation
+spec:
+  groups:
+    - name: desyp-event-incident-drill
+      interval: 15s
+      rules:
+        - alert: DesypEventIncidentDrill
+          expr: vector(1)
+          for: 30s
+          labels:
+            severity: warning
+            namespace: event
+            desyp_incident: "true"
+            desyp_target: event/event-api
+            drill: "true"
+          annotations:
+            summary: "[훈련] 자동 분석 경로 점검용 경보 — 실제 장애 아님"
+            basis: "훈련용. 확인 후 이 규칙을 삭제할 것"

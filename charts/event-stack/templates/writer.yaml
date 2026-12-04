@@ -1,0 +1,75 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: writer
+  labels:
+    app.kubernetes.io/name: writer
+    app.kubernetes.io/part-of: event-stack
+spec:
+  replicas: {{ .Values.writer.replicas }}
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: writer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: writer
+        app.kubernetes.io/part-of: event-stack
+    spec:
+      serviceAccountName: writer
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: writer
+          image: "{{ .Values.writer.image.repository }}:{{ .Values.writer.image.tag }}"
+          imagePullPolicy: {{ .Values.writer.image.pullPolicy }}
+          env:
+            - name: WRITER_AWS_REGION
+              value: {{ .Values.aws.region | quote }}
+            - name: WRITER_AWS_ENDPOINT
+              value: ""
+            - name: WRITER_AWS_ACCESS_KEY
+              value: ""
+            - name: WRITER_AWS_SECRET_KEY
+              value: ""
+            - name: WRITER_SQS_QUEUE_URL
+              value: {{ .Values.sqs.queueUrl | quote }}
+            - name: WRITER_DYNAMODB_TABLE
+              value: {{ .Values.dynamodb.tableName | quote }}
+            - name: WRITER_MAX_MESSAGES
+              value: {{ .Values.writer.maxMessages | quote }}
+            - name: WRITER_WAIT_TIME_SECONDS
+              value: {{ .Values.writer.waitTimeSeconds | quote }}
+            - name: WRITER_POLL_DELAY_MS
+              value: {{ .Values.writer.pollDelayMs | quote }}
+            - name: WRITER_WORKER_THREADS
+              value: {{ .Values.writer.workerThreads | quote }}
+            - name: FAULT_INJECTION_ENABLED
+              value: "false"
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
+          resources:
+{{ toYaml .Values.writer.resources | indent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: writer
+        - maxSkew: 1
+          minDomains: 2
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: writer

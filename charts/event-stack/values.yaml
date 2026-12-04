@@ -1,0 +1,104 @@
+aws:
+  region: ap-northeast-2
+
+memorydb:
+  host: ""
+  port: 6379
+  secretArn: ""
+  topologyRefresh:
+    adaptive: true
+    period: 5s
+
+sqs:
+  queueUrl: ""
+
+dynamodb:
+  tableName: ""
+
+networkPolicy:
+  vpcCidr: 10.0.0.0/16
+  podIdentityIpv4Cidr: 169.254.170.23/32
+  writer:
+    enabled: false
+  relay:
+    enabled: false
+  eventApi:
+    enabled: false
+
+eventApi:
+  replicas: 1
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  service:
+    port: 80
+  config:
+    eventId: event-001
+    startAt: "2030-01-05T14:00:00+09:00"
+    endAt: "2030-01-05T14:10:00+09:00"
+    winningNumbers: ""
+    allowedOrigins: "http://localhost:5173"
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+
+relay:
+  replicas: 1
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  streamKey: "event:{event-001}:outbox"
+  consumerGroup: sqs-relay
+  readCount: 100
+  sqsBatchSize: 10
+  pollDelayMs: 10
+  claimMinIdle: 30s
+  blockTimeout: 2s
+  redisCommandTimeout: 5s
+  autoscaling:
+    enabled: false
+    minReplicaCount: 2
+    maxReplicaCount: 10
+    scaleDownStabilizationSeconds: 120
+    lagCount: 500
+    activationLagCount: 100
+  resources:
+    requests:
+      cpu: 750m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+writer:
+  replicas: 1
+  podDisruptionBudget:
+    enabled: false
+    maxUnavailable: 1
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  maxMessages: 10
+  waitTimeSeconds: 20
+  pollDelayMs: 10
+  workerThreads: 10
+  resources:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+

@@ -1,2 +1,3 @@
 ﻿# 본인 공인 IP 확인: Invoke-RestMethod -Uri "https://checkip.amazonaws.com"
-admin_cidr = "x.x.x.x/32"
+# 팀원 각자의 공인 IP를 모두 넣는다 (한 명이라도 빠지면 apply 시 그 사람 접속이 끊김)
+admin_cidrs = ["x.x.x.x/32", "y.y.y.y/32"]

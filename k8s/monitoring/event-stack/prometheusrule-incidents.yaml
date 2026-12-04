@@ -1,0 +1,147 @@
+# DesyP 이벤트 서비스 장애 판정 규칙 (증상 기반)
+#
+# 원인을 미리 나열하지 않고, 어떤 원인이든 사용자·데이터에 영향을 주면 드러나는 "증상"으로 판정한다.
+# 숫자는 대시보드 임계값과 같다 (근거: event-stack/README.md "패널별 목적과 임계값 근거").
+#   - 5xx 1%, p95 500ms, p99 1s       → docs/event-load-test-results.md 성능 기준 (팀 기준)
+#   - Pod 재시작 1회, Pending 2분      → 이벤트 10분 동안 0이어야 정상
+#
+# 공통 라벨
+#   desyp_incident="true" → Alertmanager가 incident-bridge로 보냄 (platform/monitoring-values.yaml)
+#   desyp_target          → incident-bridge가 수집 대상(targets.json)을 고르는 키. 같은 대상의 경보는 한 사건으로 묶임
+#
+# CloudWatch 지표(DLQ·DynamoDB 스로틀·SQS 메시지 나이)는 Prometheus에 없어 여기서 판정하지 않는다 → 대시보드에서 확인.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: desyp-event-incidents
+  labels:
+    release: monitoring
+    app.kubernetes.io/name: desyp-event-incidents
+    app.kubernetes.io/part-of: desyp-incident-automation
+spec:
+  groups:
+    - name: desyp-event-incidents
+      interval: 15s
+      rules:
+        # ---------------------------------------------------------------- 응모가 실패한다
+        # 요청 2분 20건 미만이면 판정하지 않음(요청 몇 건 중 1건 실패로 울리는 것 방지)
+        - alert: DesypEventApiHigh5xxRate
+          expr: |
+            (
+              sum by (namespace, service) (increase(http_server_requests_seconds_count{namespace="event", service="event-api", uri=~"/api/.*", status=~"5.."}[2m]))
+              /
+              sum by (namespace, service) (increase(http_server_requests_seconds_count{namespace="event", service="event-api", uri=~"/api/.*"}[2m]))
+            ) > 0.01
+            and on (namespace, service)
+            sum by (namespace, service) (increase(http_server_requests_seconds_count{namespace="event", service="event-api", uri=~"/api/.*"}[2m])) >= 20
+          for: 1m
+          labels:
+            severity: critical
+            desyp_incident: "true"
+            desyp_target: event/event-api
+          annotations:
+            summary: "event-api /api 5xx 비율 {{ $value | humanizePercentage }} (기준 1%, 1분 지속)"
+            basis: "팀 부하 테스트 기준 HTTP 실패율 1% 미만"
+
+        # ---------------------------------------------------------------- 응모가 느리다
+        - alert: DesypEventApiHighLatencyP95
+          expr: |
+            histogram_quantile(0.95, sum by (namespace, service, le) (rate(http_server_requests_seconds_bucket{namespace="event", service="event-api", uri="/api/event/entries"}[2m]))) > 0.5
+            and on (namespace, service)
+            sum by (namespace, service) (increase(http_server_requests_seconds_count{namespace="event", service="event-api", uri="/api/event/entries"}[2m])) >= 20
+          for: 1m
+          labels:
+            severity: warning
+            desyp_incident: "true"
+            desyp_target: event/event-api
+          annotations:
+            summary: "응모 API p95 {{ $value | humanizeDuration }} (기준 500ms, 1분 지속)"
+            basis: "팀 부하 테스트 기준 p95 500ms 미만"
+
+        - alert: DesypEventApiHighLatencyP99
+          expr: |
+            histogram_quantile(0.99, sum by (namespace, service, le) (rate(http_server_requests_seconds_bucket{namespace="event", service="event-api", uri="/api/event/entries"}[2m]))) > 1
+            and on (namespace, service)
+            sum by (namespace, service) (increase(http_server_requests_seconds_count{namespace="event", service="event-api", uri="/api/event/entries"}[2m])) >= 20
+          for: 1m
+          labels:
+            severity: warning
+            desyp_incident: "true"
+            desyp_target: event/event-api
+          annotations:
+            summary: "응모 API p99 {{ $value | humanizeDuration }} (기준 1s, 1분 지속)"
+            basis: "팀 부하 테스트 기준 p99 1,000ms 미만"
+
+        # ---------------------------------------------------------------- 서버가 응답하지 않는다
+        # 값이 이상한 것뿐 아니라 "지표가 사라지는 것"도 장애로 본다.
+        # absent 쪽은 event-api Deployment가 있을 때만 판정(이벤트 플랫폼을 안 올린 클러스터에서 계속 울리는 것 방지)
+        - alert: DesypEventApiDown
+          expr: |
+            (sum by (namespace, service) (up{namespace="event", service="event-api"}) == 0)
+            or
+            (
+              absent(up{namespace="event", service="event-api"})
+              and on ()
+              (sum(kube_deployment_spec_replicas{namespace="event", deployment="event-api"}) > 0)
+            )
+          for: 1m
+          labels:
+            severity: critical
+            desyp_incident: "true"
+            desyp_target: event/event-api
+          annotations:
+            summary: "event-api 지표 수집 실패 — 모든 Pod가 응답하지 않거나 대상이 사라짐 (1분 지속)"
+            basis: "지표가 끊기면 5xx·지연 판정도 할 수 없으므로 별도 판정"
+
+        # ---------------------------------------------------------------- 서버가 모자라다
+        # 운영 Pod 수(3)가 아니라 "목표 수보다 적은 상태"로 판정 → 평소(1개)·이벤트(3개)·KEDA 확장 모두 맞음
+        - alert: DesypEventDeploymentReplicasUnavailable
+          expr: |
+            label_replace(
+              (
+                max by (namespace, deployment) (kube_deployment_spec_replicas{namespace="event"})
+                -
+                max by (namespace, deployment) (kube_deployment_status_replicas_available{namespace="event"})
+              ) > 0,
+              "desyp_target", "event/$1", "deployment", "(.+)"
+            )
+          for: 2m
+          labels:
+            severity: warning
+            desyp_incident: "true"
+          annotations:
+            summary: "{{ $labels.deployment }} 준비된 Pod가 목표보다 {{ $value }}개 적음 (2분 지속)"
+            basis: "목표 대비 부족이 2분 넘게 지속되면 Pod 기동 실패 또는 노드 부족"
+
+        - alert: DesypEventPodRestarted
+          expr: |
+            label_replace(
+              label_replace(
+                sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace="event"}[5m])) > 0.5,
+                "desyp_target", "event/namespace", "namespace", ".*"
+              ),
+              "desyp_target", "event/$1", "pod", "(event-api|relay|writer)-.+"
+            )
+          labels:
+            severity: warning
+            desyp_incident: "true"
+          annotations:
+            summary: "{{ $labels.pod }} 최근 5분 안에 재시작"
+            basis: "이벤트 중 재시작은 0이어야 정상. OOM·probe 실패 확인"
+
+        - alert: DesypEventPodPendingTooLong
+          expr: |
+            label_replace(
+              label_replace(
+                max by (namespace, pod) (kube_pod_status_phase{namespace="event", phase="Pending"}) == 1,
+                "desyp_target", "event/namespace", "namespace", ".*"
+              ),
+              "desyp_target", "event/$1", "pod", "(event-api|relay|writer)-.+"
+            )
+          for: 2m
+          labels:
+            severity: warning
+            desyp_incident: "true"
+          annotations:
+            summary: "{{ $labels.pod }} 2분 넘게 Pending (노드 용량 부족 의심)"
+            basis: "Karpenter가 2분 안에 노드를 붙이지 못하면 용량 상한·인스턴스 부족"

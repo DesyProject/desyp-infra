@@ -1,0 +1,49 @@
+{{- $autoscaling := .Values.writer.autoscaling | default dict -}}
+{{- if ($autoscaling.enabled | default false) }}
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: writer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: writer
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  scaleTargetRef:
+    name: writer
+  minReplicaCount: {{ $autoscaling.minReplicaCount | default 1 }}
+  maxReplicaCount: {{ $autoscaling.maxReplicaCount | default 10 }}
+  fallback:
+    failureThreshold: 3
+    replicas: {{ $autoscaling.minReplicaCount | default 1 }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          selectPolicy: Max
+          policies:
+            - type: Pods
+              value: 4
+              periodSeconds: 15
+            - type: Percent
+              value: 100
+              periodSeconds: 15
+        scaleDown:
+          stabilizationWindowSeconds: {{ $autoscaling.scaleDownStabilizationSeconds | default 120 }}
+          selectPolicy: Max
+          policies:
+            - type: Percent
+              value: 50
+              periodSeconds: 60
+  triggers:
+    - type: aws-sqs-queue
+      metadata:
+        queueURL: {{ .Values.sqs.queueUrl | quote }}
+        queueLength: {{ $autoscaling.queueLength | default 100 | quote }}
+        activationQueueLength: {{ $autoscaling.activationQueueLength | default 10 | quote }}
+        awsRegion: {{ .Values.aws.region | quote }}
+        identityOwner: operator
+        scaleOnInFlight: "true"
+        scaleOnDelayed: "false"
+{{- end }}

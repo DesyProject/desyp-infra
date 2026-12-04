@@ -24,4 +24,7 @@ resource "helm_release" "monitoring" {
   wait          = true
   wait_for_jobs = true
   timeout       = 900
+
+  # Grafana Pod가 새로 뜰 때 Pod Identity(CloudWatch 읽기)가 이미 연결돼 있어야 함
+  depends_on = [aws_eks_pod_identity_association.grafana_cloudwatch]
 }

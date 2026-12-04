@@ -55,7 +55,7 @@ resource "aws_eks_cluster" "main" {
 
     endpoint_private_access = true
     endpoint_public_access  = true
-    public_access_cidrs     = [var.admin_cidr]
+    public_access_cidrs     = var.admin_cidrs
   }
 
   depends_on = [
@@ -67,17 +67,28 @@ resource "aws_eks_cluster" "main" {
   }
 }
 
-# 현재 접속에 사용하는 IAM 역할을 EKS에 등록
+resource "aws_ec2_tag" "cluster_security_group_karpenter_discovery" {
+  resource_id = aws_eks_cluster.main.vpc_config[0].cluster_security_group_id
+  key         = "karpenter.sh/discovery"
+  value       = var.cluster_name
+}
+
+# 실행한 사람 한 명이 아니라 팀원들의 IAM 역할을 모두 관리자로 등록
+# (이전에는 apply한 사람의 역할로 교체되어 다른 팀원의 kubectl 권한이 사라질 수 있었음)
 resource "aws_eks_access_entry" "admin" {
+  for_each = toset(var.admin_principal_arns)
+
   cluster_name  = aws_eks_cluster.main.name
-  principal_arn = data.aws_iam_session_context.current.issuer_arn
+  principal_arn = each.value
   type          = "STANDARD"
 }
 
 # 해당 역할에 Kubernetes 클러스터 관리자 권한 부여
 resource "aws_eks_access_policy_association" "admin" {
+  for_each = aws_eks_access_entry.admin
+
   cluster_name  = aws_eks_cluster.main.name
-  principal_arn = aws_eks_access_entry.admin.principal_arn
+  principal_arn = each.value.principal_arn
   policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
 
   access_scope {
@@ -167,9 +178,9 @@ resource "aws_eks_node_group" "main" {
   }
 
   scaling_config {
-    desired_size = 1
-    min_size     = 1
-    max_size     = 2
+    desired_size = 2
+    min_size     = 2
+    max_size     = 3
   }
 
   update_config {
@@ -214,9 +225,42 @@ resource "aws_eks_addon" "default" {
   resolve_conflicts_on_create = "OVERWRITE"
   resolve_conflicts_on_update = "OVERWRITE"
 
+  configuration_values = each.key == "vpc-cni" ? jsonencode({
+    enableNetworkPolicy = "true"
+    }) : each.key == "coredns" ? jsonencode({
+    replicaCount = 2
+    topologySpreadConstraints = [
+      {
+        maxSkew           = 1
+        minDomains        = 2
+        topologyKey       = "topology.kubernetes.io/zone"
+        whenUnsatisfiable = "DoNotSchedule"
+        labelSelector = {
+          matchLabels = {
+            "k8s-app" = "kube-dns"
+          }
+        }
+        matchLabelKeys = [
+          "pod-template-hash"
+        ]
+      }
+    ]
+  }) : null
+
   preserve = true
 
   depends_on = [
     aws_eks_node_group.main,
   ]
+}
+
+# 기존 단일 관리자 등록(SSO AdministratorAccess)을 삭제·재생성 없이 for_each 주소로 이동
+moved {
+  from = aws_eks_access_entry.admin
+  to   = aws_eks_access_entry.admin["arn:aws:iam::132568187261:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_866b3f2ecabfeb15"]
+}
+
+moved {
+  from = aws_eks_access_policy_association.admin
+  to   = aws_eks_access_policy_association.admin["arn:aws:iam::132568187261:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_866b3f2ecabfeb15"]
 }

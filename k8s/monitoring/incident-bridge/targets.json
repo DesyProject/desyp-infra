@@ -1,0 +1,87 @@
+{
+  "desyp-test/desyp-observability-test": {
+    "description": "합성 관측 테스트 앱 (실제 서비스 아님)",
+    "synthetic": true,
+    "namespace": "desyp-test",
+    "alertnames": ["DesypSyntheticHigh5xxRate"],
+    "http_metrics": true,
+    "prom_selector": "namespace=\"desyp-test\", service=\"desyp-observability-test\"",
+    "functional_uri_regex": "/|/error",
+    "loki_selector": "{namespace=\"desyp-test\", container=\"app\"}",
+    "loki_error_filter": "| json | level=\"ERROR\"",
+    "tempo_service_name": "desyp-observability-test"
+  },
+  "event/event-api": {
+    "description": "응모 API (Spring Boot). 경로: CloudFront → WAF → ALB → event-api → MemoryDB(Redis Stream)",
+    "namespace": "event",
+    "deployment": "event-api",
+    "http_metrics": true,
+    "prom_selector": "namespace=\"event\", service=\"event-api\"",
+    "functional_uri_regex": "/api/.*",
+    "loki_selector": "{namespace=\"event\", container=\"event-api\"}",
+    "loki_error_filter": "|~ `(ERROR|FATAL|Exception|Caused by)`",
+    "prom_queries": {
+      "entries_by_outcome_rps_2m": "sum by (outcome) (rate(desyp_entry_requests_total{namespace=\"event\"}[2m]))",
+      "redis_script_p99_seconds_2m": "histogram_quantile(0.99, sum by (le) (rate(desyp_entry_redis_script_seconds_bucket{namespace=\"event\"}[2m])))",
+      "jvm_heap_used_bytes_by_pod": "sum by (pod) (jvm_memory_used_bytes{namespace=\"event\", area=\"heap\"})",
+      "cpu_cores_by_pod_2m": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"event\", container=\"event-api\"}[2m]))"
+    },
+    "evidence_notes": [
+      "트레이스 미수집 서비스(OpenTelemetry 미설정) → trace_id 없음",
+      "SQS·DynamoDB·MemoryDB·ALB·CloudFront 지표는 CloudWatch에만 있어 수집기가 조회하지 않음 → Grafana 'DesyP 이벤트 서비스' 대시보드에서 확인",
+      "event namespace 로그는 Alloy가 오류·경고·예외 줄만 수집(정상 요청 로그 없음)"
+    ]
+  },
+  "event/relay": {
+    "description": "MemoryDB Redis Stream → SQS 전달 워커 (KEDA로 확장)",
+    "namespace": "event",
+    "deployment": "relay",
+    "http_metrics": false,
+    "loki_selector": "{namespace=\"event\", container=\"relay\"}",
+    "loki_error_filter": "|~ `(ERROR|FATAL|Exception|Caused by)`",
+    "prom_queries": {
+      "relay_replicas_available": "max(kube_deployment_status_replicas_available{namespace=\"event\", deployment=\"relay\"})",
+      "relay_replicas_desired": "max(kube_deployment_spec_replicas{namespace=\"event\", deployment=\"relay\"})",
+      "cpu_cores_by_pod_2m": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"event\", container=\"relay\"}[2m]))",
+      "memory_working_set_bytes_by_pod": "sum by (pod) (container_memory_working_set_bytes{namespace=\"event\", container=\"relay\"})"
+    },
+    "evidence_notes": [
+      "relay는 HTTP 지표를 노출하지 않음 → 처리량은 SQS 송신 수(CloudWatch, 대시보드)로 확인",
+      "트레이스 미수집 서비스 → trace_id 없음"
+    ]
+  },
+  "event/writer": {
+    "description": "SQS → DynamoDB 저장 워커 (KEDA SQS 대기 수 기준 확장)",
+    "namespace": "event",
+    "deployment": "writer",
+    "http_metrics": false,
+    "loki_selector": "{namespace=\"event\", container=\"writer\"}",
+    "loki_error_filter": "|~ `(ERROR|FATAL|Exception|Caused by)`",
+    "prom_queries": {
+      "writer_replicas_available": "max(kube_deployment_status_replicas_available{namespace=\"event\", deployment=\"writer\"})",
+      "writer_replicas_desired": "max(kube_deployment_spec_replicas{namespace=\"event\", deployment=\"writer\"})",
+      "cpu_cores_by_pod_2m": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"event\", container=\"writer\"}[2m]))",
+      "memory_working_set_bytes_by_pod": "sum by (pod) (container_memory_working_set_bytes{namespace=\"event\", container=\"writer\"})"
+    },
+    "evidence_notes": [
+      "writer는 HTTP 지표를 노출하지 않음 → 처리량은 SQS 삭제 수, 적체는 SQS 대기 수·메시지 나이(CloudWatch, 대시보드)로 확인",
+      "DLQ·DynamoDB 스로틀은 CloudWatch에만 있음 → 대시보드 '유실·적체 신호' 줄 확인",
+      "트레이스 미수집 서비스 → trace_id 없음"
+    ]
+  },
+  "event/namespace": {
+    "description": "event namespace 전체 (특정 서비스로 좁힐 수 없는 Pod 문제)",
+    "namespace": "event",
+    "http_metrics": false,
+    "loki_selector": "{namespace=\"event\"}",
+    "loki_error_filter": "|~ `(ERROR|FATAL|Exception|Caused by)`",
+    "prom_queries": {
+      "pending_pods": "sum by (pod) (kube_pod_status_phase{namespace=\"event\", phase=\"Pending\"}) > 0",
+      "nodes_by_nodepool": "count by (label_karpenter_sh_nodepool) (max by (node, label_karpenter_sh_nodepool) (kube_node_labels))"
+    },
+    "evidence_notes": [
+      "트레이스 미수집 → trace_id 없음",
+      "노드 부족 원인(Karpenter NodePool CPU 상한·인스턴스 부족)은 Karpenter 로그(kube-system 등)를 직접 봐야 함 — 수집기는 event namespace 로그만 조회"
+    ]
+  }
+}

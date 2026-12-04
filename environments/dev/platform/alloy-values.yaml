@@ -1,0 +1,164 @@
+# 테스트 수집 경로용 Alloy 설정 (운영용 내구성·버퍼링 구성 아님)
+# - 로그: Kubernetes API로 수집 → Loki gateway
+#     desyp-test: 전체 / event(event-api·relay·writer): 오류·경고·예외 줄만, 초당 상한 (이벤트 트래픽에서 Loki 보호)
+# - 트레이스: OTLP(4317/4318) 수신 → batch → Tempo OTLP gRPC
+# - 메트릭: 수집·remote_write 미구성 (기존 Prometheus 사용)
+
+controller:
+  type: deployment
+  replicas: 1
+  nodeSelector:
+    role: general
+
+service:
+  enabled: true
+  type: ClusterIP
+
+# 최소 권한: desyp-test·event namespace에 Role/RoleBinding만 생성 (Pod 목록·로그 읽기)
+# - event namespace가 먼저 있어야 함: bootstrap-all.sh는 Event Platform 배포 뒤에 모니터링을 설치하므로 순서가 맞음
+# - ClusterRole 방식(namespaces 비움)은 차트 1.12.1 rbac.yaml이 rules와 clusterRules: []를 이어 붙여
+#   YAML 오류가 나고, clusterRules를 빼면 차트 기본(클러스터 전체 조회) 권한이 붙어서 쓰지 않음
+rbac:
+  create: true
+  namespaces:
+    - desyp-test
+    - event
+  rules:
+    - apiGroups: [""]
+      resources: ["pods", "pods/log"]
+      verbs: ["get", "list", "watch"]
+  clusterRules: []
+
+alloy:
+  enableReporting: false
+
+  # 노드 파일 마운트 사용 안 함
+  mounts:
+    varlog: false
+    dockercontainers: false
+
+  securityContext:
+    privileged: false
+    allowPrivilegeEscalation: false
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+  # 컨테이너 포트 및 서비스 포트로 함께 노출
+  extraPorts:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+      protocol: TCP
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+      protocol: TCP
+
+  configMap:
+    create: true
+    content: |-
+      // ---------- Pod 로그 수집 (desyp-test, event) ----------
+      discovery.kubernetes "pods" {
+        role = "pod"
+
+        namespaces {
+          own_namespace = false
+          names         = ["desyp-test", "event"]
+        }
+      }
+
+      discovery.relabel "pod_logs" {
+        targets = discovery.kubernetes.pods.targets
+
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+
+        rule {
+          target_label = "cluster"
+          replacement  = "desyp-dev-eks"
+        }
+      }
+
+      loki.source.kubernetes "pod_logs" {
+        targets    = discovery.relabel.pod_logs.output
+        forward_to = [loki.process.event_filter.receiver]
+      }
+
+      // event namespace: 장애 분석에 필요한 오류·경고·예외 줄만 남김.
+      // 이벤트 중 요청마다 남는 INFO 로그(최대 수천 줄/초)가 Loki(CPU 100m)를 넘치게 하지 않도록 거르고, 초당 상한도 둔다.
+      // Spring 텍스트 로그("... ERROR 1 --- [...]")와 JSON 로그("level":"ERROR") 둘 다 걸러진다.
+      // match 선택자는 LogQL의 백틱 문자열을 받지 않으므로 큰따옴표만 쓰고, 정규식에 역슬래시 대신 [[:space:]]를 쓴다.
+      loki.process "event_filter" {
+        stage.match {
+          selector            = "{namespace=\"event\"} !~ \"(ERROR|WARN|FATAL|Exception|Error:|Caused by|^[[:space:]]+at )\""
+          action              = "drop"
+          drop_counter_reason = "event_non_error"
+        }
+
+        stage.match {
+          selector = "{namespace=\"event\"}"
+
+          stage.limit {
+            rate  = 200
+            burst = 400
+            drop  = true
+          }
+        }
+
+        forward_to = [loki.write.default.receiver]
+      }
+
+      loki.write "default" {
+        endpoint {
+          url = "http://loki-gateway.monitoring.svc.cluster.local/loki/api/v1/push"
+        }
+      }
+
+      // ---------- Trace 전달 ----------
+      otelcol.receiver.otlp "default" {
+        grpc {
+          endpoint = "0.0.0.0:4317"
+        }
+
+        http {
+          endpoint = "0.0.0.0:4318"
+        }
+
+        output {
+          traces = [otelcol.processor.batch.default.input]
+        }
+      }
+
+      otelcol.processor.batch "default" {
+        output {
+          traces = [otelcol.exporter.otlp.default.input]
+        }
+      }
+
+      otelcol.exporter.otlp "default" {
+        client {
+          endpoint = "tempo.monitoring.svc.cluster.local:4317"
+
+          tls {
+            insecure = true
+          }
+        }
+      }

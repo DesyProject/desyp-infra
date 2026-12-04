@@ -1,0 +1,28 @@
+eventApi:
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 2
+
+relay:
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  autoscaling:
+    enabled: true
+    minReplicaCount: 2
+    maxReplicaCount: 10
+    scaleDownStabilizationSeconds: 120
+    lagCount: 500
+    activationLagCount: 100
+
+writer:
+  podDisruptionBudget:
+    enabled: true
+    maxUnavailable: 1
+  autoscaling:
+    enabled: true
+    minReplicaCount: 1
+    maxReplicaCount: 10
+    scaleDownStabilizationSeconds: 120
+    queueLength: 100
+    activationQueueLength: 10

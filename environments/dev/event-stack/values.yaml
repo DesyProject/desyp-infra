@@ -1,0 +1,49 @@
+aws:
+  region: ap-northeast-2
+
+memorydb:
+  host: clustercfg.desyp-dev-event.tebnld.memorydb.ap-northeast-2.amazonaws.com
+  port: 6379
+  secretArn: arn:aws:secretsmanager:ap-northeast-2:132568187261:secret:desyp/dev/event/memorydb-9ugz8R
+
+sqs:
+  queueUrl: https://sqs.ap-northeast-2.amazonaws.com/132568187261/desyp-dev-event-entries
+
+dynamodb:
+  tableName: desyp-dev-event-entries
+
+networkPolicy:
+  writer:
+    enabled: true
+  relay:
+    enabled: true
+  eventApi:
+    enabled: true
+
+eventApi:
+  config:
+    allowedOrigins: "https://www.desyp.site,https://desyp.site"
+
+  resources:
+    requests:
+      cpu: 1000m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+  replicas: 3
+  image:
+    repository: 132568187261.dkr.ecr.ap-northeast-2.amazonaws.com/desyp-dev-event-api
+    tag: 034e1c3ec703
+
+relay:
+  replicas: 2
+  image:
+    repository: 132568187261.dkr.ecr.ap-northeast-2.amazonaws.com/desyp-dev-relay
+    tag: 034e1c3ec703
+
+writer:
+  replicas: 1
+  image:
+    repository: 132568187261.dkr.ecr.ap-northeast-2.amazonaws.com/desyp-dev-writer
+    tag: 034e1c3ec703
+
